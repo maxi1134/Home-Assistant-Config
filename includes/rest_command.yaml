@@ -122,6 +122,19 @@ jellyfin_random_episode:
   headers:
     authorization: !secret jellyfin_authorization
 
+# Every episode of a show that has a file, in the order Jellyfin lists them on the show's page:
+# season folder by season folder, specials first. script.jellyfin_play_random_episode_on_a_tv
+# uses it with in_order (the kitchen Nest Hub's long press on a show cover): the first episode
+# (specials last), then each next one. Not a sort by season and episode numbers: Kaamelott's
+# Bonus folders hold pilots Jellyfin numbers 1, 2, 3... (about 350 kB for its 446 episodes).
+jellyfin_series_episodes:
+  url: >-
+    http://192.168.0.20:8096/Shows/{{ series_id | urlencode }}/Episodes?IsMissing=false&EnableImages=false&EnableUserData=false
+  method: GET
+  timeout: 15
+  headers:
+    authorization: !secret jellyfin_authorization
+
 # Shows and movies matching a title, best match first (the Meilisearch plugin ranks them; with
 # nothing close it still returns loose matches, so the LLM script checks the names). Path gives
 # the folder name, which matches titles Jellyfin lists under another name: the French How It's
@@ -168,6 +181,19 @@ jellyfin_find_playlist:
 jellyfin_random_video:
   url: >-
     http://192.168.0.20:8096/Items?ParentId={{ parent_id | urlencode }}&IncludeItemTypes=Video&Recursive=true&SortBy=Random&Limit=1&EnableImages=false&EnableUserData=false
+  method: GET
+  timeout: 15
+  headers:
+    authorization: !secret jellyfin_authorization
+
+# A random handful of the Movies library for script.jellyfin_play_random_movie_on_a_tv (the Movies
+# tile on the TV-show grids). 20 of them, because the library also holds entries that aren't a
+# movie to watch: its 598 box-set collections (no file, no running time) and extras or shorts the
+# scanner took for movies. The script keeps the first one with a year that runs an hour or more.
+# IsFolder=false and MediaTypes=Video don't drop the collections (tried 2026-12-01).
+jellyfin_random_movies:
+  url: >-
+    http://192.168.0.20:8096/Items?ParentId={{ parent_id | urlencode }}&IncludeItemTypes=Movie&Recursive=true&SortBy=Random&Limit=20&EnableImages=false&EnableUserData=false&Fields=ProductionYear
   method: GET
   timeout: 15
   headers:
