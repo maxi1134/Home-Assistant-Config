@@ -21,7 +21,8 @@ Action jellyfin_cast.play_item (response optional) launches the receiver when ne
 sends PlayNow and waits until the TV plays the item. next_track / previous_track move through
 the receiver's own queue (the Cast integration offers no next/previous for this app). The item is an item_id, or a name
 that the server looks up as the token's user (a show gives its Next Up or a random
-episode; see lookup.py). The answer has ok, what was found, and either the play method,
+episode, or a queue of its episodes: shuffled, or from the first one in order; see
+lookup.py). The answer has ok, what was found, and either the play method,
 PlaySessionId and stream URL (token hidden) or an error, so a script can fall back to
 another way of casting.
 
@@ -140,8 +141,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             if "name" in data:
                 queue, how = await lookup.find(data["name"], item_type, data["episode"], data.get("library"),
                                                data["shuffle"])
-            else:  # an item_id, looked up only to shuffle it if it's a show
-                queue, how = await lookup.by_id(data["item_id"], data["shuffle"])
+            else:  # an item_id, looked up only to pick episodes if it's a show
+                queue, how = await lookup.by_id(data["item_id"], data["episode"], data["shuffle"])
         except ItemNotFound as err:
             return {"ok": False, "error": str(err), "candidates": err.candidates}, []
         except aiohttp.ClientResponseError as err:
@@ -171,7 +172,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         queue: list[str] = []
         if receiver is None:
             answer |= {"ok": False, "error": f"{entity_id} is not connected"}
-        elif by_name or call.data["shuffle"]:
+        elif by_name or call.data["shuffle"] or call.data["episode"] != "next_up":
+            # An item_id plays as given, unless its episodes were asked for (shuffled, from the
+            # first one, or a random one), which only means something for a show.
             found, queue = await resolve(call.data, item_type)
             answer |= found
             if found.get("ok") is not False and (by_name or "series_id" in found or item_type is None):
