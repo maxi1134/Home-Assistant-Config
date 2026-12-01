@@ -3,7 +3,9 @@ blueprint:
   description: While a party mode is on, when a room's light group switches into a
     colour mode or its colour changes, run `lifx.effect_morph` on the group's LIFX
     lights that support it, using the distinct colours shown by the room's other lights.
-    The morph stops when the last party mode turns off.
+    The morph stops when the last party mode turns off. A Hue dial turning the room's
+    brightness fires `lifx_morph_refresh` with the morphing lights, and the morph
+    is re-sent at the room's new brightness straight away.
   domain: automation
   author: Maxi
   homeassistant:
@@ -112,6 +114,9 @@ triggers:
   entity_id: !input party_modes
   from: 'on'
   to: 'off'
+- trigger: event
+  id: refresh
+  event_type: lifx_morph_refresh
 conditions:
 - condition: or
   conditions:
@@ -127,6 +132,8 @@ conditions:
         match: any
   - condition: and
     conditions:
+    - condition: template
+      value_template: '{{ trigger.get(''id'') != ''refresh'' }}'
     - condition: state
       entity_id: !input party_modes
       state: 'on'
@@ -149,6 +156,13 @@ conditions:
       - condition: template
         value_template: "{{ (expand(light_group) | sort(attribute='last_updated',
           reverse=true)\n    | first).entity_id not in morph_lights }}"
+  - condition: and
+    conditions:
+    - condition: trigger
+      id: refresh
+    - condition: template
+      value_template: '{{ trigger.event.data.get(''lights'', []) | select(''in'',
+        morph_lights) | list | count > 0 }}'
 actions:
 - if:
   - condition: trigger
@@ -165,7 +179,11 @@ actions:
       target:
         entity_id: '{{ morphing }}'
   - stop: Party over, morph stopped
-- delay: !input settle_time
+- if:
+  - condition: template
+    value_template: '{{ trigger.get(''id'') != ''refresh'' }}'
+  then:
+  - delay: !input settle_time
 - condition: state
   entity_id: !input light_group
   attribute: color_mode
@@ -176,8 +194,14 @@ actions:
   - rgbw
   - rgbww
 - variables:
-    brightness: '{{ [((state_attr(light_group, ''brightness'') | int(255)) / 255)
-      | round(3), 0.004] | max }}'
+    brightness: "{%- set levels = expand(light_group) | selectattr('state', 'eq',
+      'on')\n     | rejectattr('entity_id', 'in', morph_lights)\n     | map(attribute='attributes.brightness')
+      | select('number') | list -%}\n{%- set b = levels | median if levels\n            else
+      state_attr(light_group, 'brightness') | int(255) -%}\n{{ [(b / 255) | round(3),
+      0.004] | max }}"
+    targets: "{{ expand(morph_lights) | selectattr('attributes.effect', 'defined')\n
+      \  | selectattr('attributes.effect', 'eq', 'effect_morph')\n   | map(attribute='entity_id')
+      | list\n   if trigger.get('id') == 'refresh' else morph_lights }}"
     palette: "{%- set ns = namespace(all=[], ranked=[], sectors=[], palette=[]) -%}
       {%- for s in expand(light_group) | selectattr('state', 'eq', 'on')\n      |
       rejectattr('entity_id', 'in', morph_lights) -%}\n  {%- set mode = s.attributes.color_mode
@@ -197,10 +221,10 @@ actions:
       + [sector] -%}\n    {%- set ns.palette = ns.palette + [c] -%}\n  {%- endif -%}\n{%-
       endfor -%} {{ ranked if ranked | count <= 16 else ns.palette[:16] }}"
 - condition: template
-  value_template: '{{ morph_lights | count > 0 and palette | count > 0 }}'
+  value_template: '{{ targets | count > 0 and palette | count > 0 }}'
 - action: lifx.effect_morph
   target:
-    entity_id: '{{ morph_lights }}'
+    entity_id: '{{ targets }}'
   data:
     palette: '{{ palette if palette | count > 1 else palette + palette }}'
     speed: !input speed
