@@ -2350,3 +2350,452 @@
         attributes:
           player: "{{ player }}"
           uri: "{{ uri }}"
+
+  # ─── frigate-events-card placeholder (Maxi 2026-11-27) ───
+  # frigate-events-card looks for sensor.frigate_active_masks, made by the frigate_temp_mask integration (not
+  # installed here). When it is missing, the card scans every entity in hass.states on every state update. That turned
+  # off Kiosk Satellite's "Filter dashboard updates" on the salon and hotbox desk views and overloaded those tablets,
+  # which then lost their websocket at page load and showed "Configuration error". With this entity present the card
+  # stops scanning. The cards set show_temp_mask: false, so no mask actions are offered.
+  # Remove this block if the frigate_temp_mask integration is ever installed (it creates the real sensor).
+  - sensor:
+      - name: "Frigate active masks"
+        unique_id: frigate_events_card_mask_placeholder
+        icon: mdi:shape-polygon-plus
+        state: "0"
+        attributes:
+          masks: "{{ [] }}"
+
+  # ─── Rotating show covers on the tablets (Maxi 2026-11-28) ───
+  # Rows 2+ of the TV-show grids on the salon, bedroom, workshop wall, workshop TV and hotbox bed tablets show
+  # these 20 slots instead of fixed covers; row 1 stays fixed (Sunny, Rick and Morty, Futurama, Kaamelott,
+  # American Dad!, Adventure Time) and is never picked here. Every 5 minutes: 32 random series of the Jellyfin
+  # TV Shows library with their episode count and images (rest_command.jellyfin_random_series). Series with no
+  # episode file, no image, or in row 1 are skipped; the first 20 fill the slots. Picture = the backdrop, and
+  # the cover card draws the show's logo (attribute logo) over it; without a logo or backdrop it is the poster
+  # and logo is empty. Jellyfin serves images without a key. A tap runs script.tablet_play_rotating_show with
+  # the slot number (previous_* covers a tap mid-rotation). If Jellyfin doesn't answer, every slot keeps its show.
+  # A template reload doesn't fill the slots (trigger templates re-render without their action); the next
+  # 5-minute mark or an HA start does.
+  - trigger:
+      - trigger: time_pattern
+        minutes: /5
+      - trigger: homeassistant
+        event: start
+    action:
+      - action: rest_command.jellyfin_random_series
+        data:
+          limit: 32
+        response_variable: picked
+        continue_on_error: true
+      - variables:
+          slots: >-
+            {% set row1 = ["It's Always Sunny in Philadelphia", 'Rick and Morty', 'Futurama', 'Kaamelott', 'American Dad!', 'Adventure Time'] %}
+            {% set base = 'http://192.168.0.20:8096/Items/' %}
+            {% set ns = namespace(out=[]) %}
+            {% if picked is defined and picked.status == 200 and picked.content is mapping %}
+              {% for s in picked.content.Items | default([]) %}
+                {% if (s.RecursiveItemCount | default(0) | int) > 0 and s.Name not in row1 and ns.out | count < 20 %}
+                  {% set t = s.ImageTags | default({}) %}
+                  {% set bd = s.BackdropImageTags | default([]) %}
+                  {% if t.Logo is defined and bd | count > 0 %}
+                    {% set ns.out = ns.out + [{'id': s.Id, 'name': s.Name,
+                         'picture': base ~ s.Id ~ '/Images/Backdrop?fillHeight=220&quality=80&tag=' ~ bd[0],
+                         'logo': base ~ s.Id ~ '/Images/Logo?maxWidth=220&maxHeight=110&quality=90&tag=' ~ t.Logo}] %}
+                  {% elif t.Primary is defined %}
+                    {% set ns.out = ns.out + [{'id': s.Id, 'name': s.Name,
+                         'picture': base ~ s.Id ~ '/Images/Primary?fillWidth=220&fillHeight=220&quality=80&tag=' ~ t.Primary,
+                         'logo': ''}] %}
+                  {% endif %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
+            {{ ns.out }}
+          rotated: "{{ now().isoformat() }}"
+    sensor:
+      - name: "Tablet show slot 01"
+        unique_id: tablet_show_slot_01
+        icon: mdi:television-classic
+        state: "{{ slots[0].name if slots | count > 0 else this.state }}"
+        picture: "{{ slots[0].picture if slots | count > 0 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[0].id if slots | count > 0 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[0].logo if slots | count > 0 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 0 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 02"
+        unique_id: tablet_show_slot_02
+        icon: mdi:television-classic
+        state: "{{ slots[1].name if slots | count > 1 else this.state }}"
+        picture: "{{ slots[1].picture if slots | count > 1 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[1].id if slots | count > 1 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[1].logo if slots | count > 1 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 1 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 03"
+        unique_id: tablet_show_slot_03
+        icon: mdi:television-classic
+        state: "{{ slots[2].name if slots | count > 2 else this.state }}"
+        picture: "{{ slots[2].picture if slots | count > 2 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[2].id if slots | count > 2 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[2].logo if slots | count > 2 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 2 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 04"
+        unique_id: tablet_show_slot_04
+        icon: mdi:television-classic
+        state: "{{ slots[3].name if slots | count > 3 else this.state }}"
+        picture: "{{ slots[3].picture if slots | count > 3 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[3].id if slots | count > 3 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[3].logo if slots | count > 3 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 3 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 05"
+        unique_id: tablet_show_slot_05
+        icon: mdi:television-classic
+        state: "{{ slots[4].name if slots | count > 4 else this.state }}"
+        picture: "{{ slots[4].picture if slots | count > 4 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[4].id if slots | count > 4 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[4].logo if slots | count > 4 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 4 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 06"
+        unique_id: tablet_show_slot_06
+        icon: mdi:television-classic
+        state: "{{ slots[5].name if slots | count > 5 else this.state }}"
+        picture: "{{ slots[5].picture if slots | count > 5 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[5].id if slots | count > 5 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[5].logo if slots | count > 5 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 5 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 07"
+        unique_id: tablet_show_slot_07
+        icon: mdi:television-classic
+        state: "{{ slots[6].name if slots | count > 6 else this.state }}"
+        picture: "{{ slots[6].picture if slots | count > 6 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[6].id if slots | count > 6 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[6].logo if slots | count > 6 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 6 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 08"
+        unique_id: tablet_show_slot_08
+        icon: mdi:television-classic
+        state: "{{ slots[7].name if slots | count > 7 else this.state }}"
+        picture: "{{ slots[7].picture if slots | count > 7 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[7].id if slots | count > 7 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[7].logo if slots | count > 7 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 7 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 09"
+        unique_id: tablet_show_slot_09
+        icon: mdi:television-classic
+        state: "{{ slots[8].name if slots | count > 8 else this.state }}"
+        picture: "{{ slots[8].picture if slots | count > 8 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[8].id if slots | count > 8 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[8].logo if slots | count > 8 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 8 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 10"
+        unique_id: tablet_show_slot_10
+        icon: mdi:television-classic
+        state: "{{ slots[9].name if slots | count > 9 else this.state }}"
+        picture: "{{ slots[9].picture if slots | count > 9 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[9].id if slots | count > 9 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[9].logo if slots | count > 9 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 9 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 11"
+        unique_id: tablet_show_slot_11
+        icon: mdi:television-classic
+        state: "{{ slots[10].name if slots | count > 10 else this.state }}"
+        picture: "{{ slots[10].picture if slots | count > 10 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[10].id if slots | count > 10 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[10].logo if slots | count > 10 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 10 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 12"
+        unique_id: tablet_show_slot_12
+        icon: mdi:television-classic
+        state: "{{ slots[11].name if slots | count > 11 else this.state }}"
+        picture: "{{ slots[11].picture if slots | count > 11 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[11].id if slots | count > 11 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[11].logo if slots | count > 11 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 11 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 13"
+        unique_id: tablet_show_slot_13
+        icon: mdi:television-classic
+        state: "{{ slots[12].name if slots | count > 12 else this.state }}"
+        picture: "{{ slots[12].picture if slots | count > 12 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[12].id if slots | count > 12 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[12].logo if slots | count > 12 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 12 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 14"
+        unique_id: tablet_show_slot_14
+        icon: mdi:television-classic
+        state: "{{ slots[13].name if slots | count > 13 else this.state }}"
+        picture: "{{ slots[13].picture if slots | count > 13 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[13].id if slots | count > 13 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[13].logo if slots | count > 13 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 13 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 15"
+        unique_id: tablet_show_slot_15
+        icon: mdi:television-classic
+        state: "{{ slots[14].name if slots | count > 14 else this.state }}"
+        picture: "{{ slots[14].picture if slots | count > 14 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[14].id if slots | count > 14 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[14].logo if slots | count > 14 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 14 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 16"
+        unique_id: tablet_show_slot_16
+        icon: mdi:television-classic
+        state: "{{ slots[15].name if slots | count > 15 else this.state }}"
+        picture: "{{ slots[15].picture if slots | count > 15 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[15].id if slots | count > 15 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[15].logo if slots | count > 15 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 15 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 17"
+        unique_id: tablet_show_slot_17
+        icon: mdi:television-classic
+        state: "{{ slots[16].name if slots | count > 16 else this.state }}"
+        picture: "{{ slots[16].picture if slots | count > 16 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[16].id if slots | count > 16 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[16].logo if slots | count > 16 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 16 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 18"
+        unique_id: tablet_show_slot_18
+        icon: mdi:television-classic
+        state: "{{ slots[17].name if slots | count > 17 else this.state }}"
+        picture: "{{ slots[17].picture if slots | count > 17 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[17].id if slots | count > 17 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[17].logo if slots | count > 17 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 17 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 19"
+        unique_id: tablet_show_slot_19
+        icon: mdi:television-classic
+        state: "{{ slots[18].name if slots | count > 18 else this.state }}"
+        picture: "{{ slots[18].picture if slots | count > 18 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[18].id if slots | count > 18 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[18].logo if slots | count > 18 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 18 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+      - name: "Tablet show slot 20"
+        unique_id: tablet_show_slot_20
+        icon: mdi:television-classic
+        state: "{{ slots[19].name if slots | count > 19 else this.state }}"
+        picture: "{{ slots[19].picture if slots | count > 19 else this.attributes.entity_picture | default(none) }}"
+        attributes:
+          series_id: "{{ slots[19].id if slots | count > 19 else this.attributes.series_id | default(none) }}"
+          logo: "{{ slots[19].logo if slots | count > 19 else this.attributes.logo | default('') }}"
+          rotated: "{{ rotated if slots | count > 19 else this.attributes.rotated | default('') }}"
+          previous_series_id: "{{ this.attributes.series_id | default(none) }}"
+          previous_name: "{{ this.state }}"
+
+  # The same 20 slots as images served by Home Assistant (/api/image_proxy), for the screens that load the dashboard over
+  # https and so can't show Jellyfin's http images: the kitchen Nest Hub (HA Cast) and Maxi Mobile (hass.purgatoire.ca,
+  # also away from home). _image = the slot's picture (backdrop or poster), _logo = its logo (unavailable when the slot
+  # has none). HA fetches each image from Jellyfin when a screen first asks for it. The tablets load Jellyfin directly.
+  - image:
+      - name: "Tablet show slot 01 image"
+        unique_id: tablet_show_slot_01_image
+        url: "{{ state_attr('sensor.tablet_show_slot_01', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_01', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 01 logo"
+        unique_id: tablet_show_slot_01_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_01', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_01', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 02 image"
+        unique_id: tablet_show_slot_02_image
+        url: "{{ state_attr('sensor.tablet_show_slot_02', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_02', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 02 logo"
+        unique_id: tablet_show_slot_02_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_02', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_02', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 03 image"
+        unique_id: tablet_show_slot_03_image
+        url: "{{ state_attr('sensor.tablet_show_slot_03', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_03', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 03 logo"
+        unique_id: tablet_show_slot_03_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_03', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_03', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 04 image"
+        unique_id: tablet_show_slot_04_image
+        url: "{{ state_attr('sensor.tablet_show_slot_04', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_04', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 04 logo"
+        unique_id: tablet_show_slot_04_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_04', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_04', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 05 image"
+        unique_id: tablet_show_slot_05_image
+        url: "{{ state_attr('sensor.tablet_show_slot_05', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_05', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 05 logo"
+        unique_id: tablet_show_slot_05_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_05', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_05', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 06 image"
+        unique_id: tablet_show_slot_06_image
+        url: "{{ state_attr('sensor.tablet_show_slot_06', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_06', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 06 logo"
+        unique_id: tablet_show_slot_06_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_06', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_06', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 07 image"
+        unique_id: tablet_show_slot_07_image
+        url: "{{ state_attr('sensor.tablet_show_slot_07', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_07', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 07 logo"
+        unique_id: tablet_show_slot_07_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_07', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_07', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 08 image"
+        unique_id: tablet_show_slot_08_image
+        url: "{{ state_attr('sensor.tablet_show_slot_08', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_08', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 08 logo"
+        unique_id: tablet_show_slot_08_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_08', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_08', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 09 image"
+        unique_id: tablet_show_slot_09_image
+        url: "{{ state_attr('sensor.tablet_show_slot_09', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_09', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 09 logo"
+        unique_id: tablet_show_slot_09_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_09', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_09', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 10 image"
+        unique_id: tablet_show_slot_10_image
+        url: "{{ state_attr('sensor.tablet_show_slot_10', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_10', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 10 logo"
+        unique_id: tablet_show_slot_10_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_10', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_10', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 11 image"
+        unique_id: tablet_show_slot_11_image
+        url: "{{ state_attr('sensor.tablet_show_slot_11', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_11', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 11 logo"
+        unique_id: tablet_show_slot_11_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_11', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_11', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 12 image"
+        unique_id: tablet_show_slot_12_image
+        url: "{{ state_attr('sensor.tablet_show_slot_12', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_12', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 12 logo"
+        unique_id: tablet_show_slot_12_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_12', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_12', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 13 image"
+        unique_id: tablet_show_slot_13_image
+        url: "{{ state_attr('sensor.tablet_show_slot_13', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_13', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 13 logo"
+        unique_id: tablet_show_slot_13_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_13', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_13', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 14 image"
+        unique_id: tablet_show_slot_14_image
+        url: "{{ state_attr('sensor.tablet_show_slot_14', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_14', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 14 logo"
+        unique_id: tablet_show_slot_14_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_14', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_14', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 15 image"
+        unique_id: tablet_show_slot_15_image
+        url: "{{ state_attr('sensor.tablet_show_slot_15', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_15', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 15 logo"
+        unique_id: tablet_show_slot_15_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_15', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_15', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 16 image"
+        unique_id: tablet_show_slot_16_image
+        url: "{{ state_attr('sensor.tablet_show_slot_16', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_16', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 16 logo"
+        unique_id: tablet_show_slot_16_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_16', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_16', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 17 image"
+        unique_id: tablet_show_slot_17_image
+        url: "{{ state_attr('sensor.tablet_show_slot_17', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_17', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 17 logo"
+        unique_id: tablet_show_slot_17_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_17', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_17', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 18 image"
+        unique_id: tablet_show_slot_18_image
+        url: "{{ state_attr('sensor.tablet_show_slot_18', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_18', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 18 logo"
+        unique_id: tablet_show_slot_18_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_18', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_18', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 19 image"
+        unique_id: tablet_show_slot_19_image
+        url: "{{ state_attr('sensor.tablet_show_slot_19', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_19', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 19 logo"
+        unique_id: tablet_show_slot_19_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_19', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_19', 'logo') not in [none, ''] }}"
+      - name: "Tablet show slot 20 image"
+        unique_id: tablet_show_slot_20_image
+        url: "{{ state_attr('sensor.tablet_show_slot_20', 'entity_picture') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_20', 'entity_picture') not in [none, ''] }}"
+      - name: "Tablet show slot 20 logo"
+        unique_id: tablet_show_slot_20_logo
+        url: "{{ state_attr('sensor.tablet_show_slot_20', 'logo') }}"
+        availability: "{{ state_attr('sensor.tablet_show_slot_20', 'logo') not in [none, ''] }}"
