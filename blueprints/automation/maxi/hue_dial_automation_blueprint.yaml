@@ -28,9 +28,50 @@ blueprint:
           - light
           multiple: false
           reorder: false
+    slow_integrations:
+      name: Slow integrations
+      description: Lights from these integrations answer late (LIFX 0.5-3 s per command;
+        OpenRGB several seconds). While faster lights are on, the dial does not read
+        their brightness or saturation, and their commands are sent in the background
+        so the next tick cannot cut them off.
+      default:
+      - lifx
+      - openrgb
+      selector:
+        text:
+          multiple: true
+          multiline: false
+    slow_every:
+      name: Morph refresh rate
+      description: LIFX lights follow every tick. Lights running a LIFX morph (and
+        the OpenRGB saturation steps) are refreshed on one tick out of this many,
+        since each refresh restarts the morph animation. The first tick of a turn
+        always refreshes, and if the turn ends between two refreshes there is one
+        more a second after the dial stops.
+      default: 4
+      selector:
+        number:
+          min: 1.0
+          max: 10.0
+          step: 1.0
+          mode: box
+    tick_counter:
+      name: Tick counter
+      description: 'Counter helper used to count the ticks of a turn. All dials can
+        share one: a turn restarts the count at 1.'
+      default: counter.hue_dial_ticks
+      selector:
+        entity:
+          domain:
+          - counter
+          multiple: false
+          reorder: false
 mode: restart
 variables:
   controlled_light: !input target_light
+  slow_integrations: !input slow_integrations
+  slow_every: !input slow_every
+  tick_counter: !input tick_counter
 triggers:
 - device_id: !input dial_device
   domain: zha
@@ -402,90 +443,201 @@ actions:
     - condition: trigger
       id:
       - brightness_step_up
-    sequence:
-    - choose:
-      - conditions:
-        - condition: numeric_state
-          entity_id: !input target_light
-          attribute: brightness
-          enabled: true
-          above: 253
-        sequence:
-        - variables:
-            lights_saturated: '{{ expand(controlled_light)    | selectattr(''attributes.hs_color'',
-              ''defined'') | map(attribute=''entity_id'') | list }}
-
-              '
-        - repeat:
-            for_each: '{{lights_saturated}}'
-            sequence:
-            - action: light.turn_on
-              metadata: {}
-              data:
-                hs_color: '{% set sat = ((state_attr(repeat.item,''hs_color'') ).1
-                  - 21) %} {{[state_attr(repeat.item,''hs_color'').0] +  [([0, sat,
-                  100]|sort)[1]] }}
-
-                  '
-                transition: 1
-              target:
-                entity_id: '{{ repeat.item }}
-
-                  '
-      default:
-      - action: light.turn_on
-        metadata: {}
-        data:
-          brightness_step_pct: 10
-          transition: 1
-        target:
-          entity_id: !input target_light
-  - conditions:
-    - condition: trigger
-      id:
       - brightness_step_down
     sequence:
+    - variables:
+        up: '{{ trigger.id == ''brightness_step_up'' }}'
+        new_turn: '{%- set lt = this.attributes.get(''last_triggered'') -%} {%- set
+          lt = as_datetime(lt | string) if lt else none -%} {{ lt is none or (now()
+          - lt).total_seconds() > 1.5 }}'
+        slow_ids: "{{ slow_integrations | map('integration_entities')\n   | sum(start=[])
+          | select('match', 'light\\.') | list }}"
+        members: "{{ expand(controlled_light)\n   | rejectattr('state', 'in', ['unavailable',
+          'unknown'])\n   | map(attribute='entity_id') | list }}"
+        fast_lights: '{{ members | reject(''in'', slow_ids) | list }}'
+        slow_lights: '{{ members | select(''in'', slow_ids) | list }}'
+        steady: "{%- set idle = [none, '', 'off', 'none', 'None', 'Solid',\n                'Direct',
+          'effect_stop'] -%}\n{%- set ns = namespace(o=[]) -%} {%- for st in expand(members)
+          if st.state == 'on'\n      and st.attributes.get('effect') in idle -%}\n
+          \ {%- set ns.o = ns.o + [st.entity_id] -%}\n{%- endfor -%} {{ ns.o }}"
+        fast_levels: "{{ expand(steady | reject('in', slow_ids) | list)\n   | map(attribute='attributes.brightness')\n
+          \  | select('number') | list }}"
+        slow_levels: "{{ expand(steady | select('in', slow_ids) | list)\n   | map(attribute='attributes.brightness')\n
+          \  | select('number') | list }}"
+        throttle: '{{ fast_levels | count > 0 }}'
+        ref_levels: '{{ fast_levels if throttle else slow_levels }}'
+        at_max: '{{ ref_levels | count > 0 and ref_levels | min >= 250 }}'
+        target_brightness: "{%- set ref = ref_levels | median if ref_levels else 0
+          -%} {{ ([0, (ref + (52 if up else -76)) | round | int, 255]\n    | sort)[1]
+          }}"
+        morphing: "{{ expand(slow_lights) | selectattr('state', 'eq', 'on')\n   |
+          selectattr('attributes.effect', 'defined')\n   | selectattr('attributes.effect',
+          'eq', 'effect_morph')\n   | map(attribute='entity_id') | list }}"
+        plain_slow: '{{ slow_lights | reject(''in'', morphing) | list }}'
+        lifx_plain: '{{ plain_slow | select(''in'', integration_entities(''lifx''))
+          | list }}'
+        other_slow: '{{ plain_slow | reject(''in'', lifx_plain) | list }}'
+        colour_lights: "{{ expand(steady)\n   | selectattr('attributes.hs_color',
+          'defined')\n   | rejectattr('attributes.hs_color', 'none')\n   | selectattr('attributes.color_mode',
+          'in',\n                ['hs', 'xy', 'rgb', 'rgbw', 'rgbww'])\n   | map(attribute='entity_id')
+          | list }}"
+        tick_colour: '{%- set f = colour_lights | reject(''in'', slow_ids) | list
+          -%} {{ f if f else colour_lights }}'
+        follow_colour: "{{ colour_lights | select('in', slow_ids) | list\n   if tick_colour
+          | reject('in', slow_ids) | list else [] }}"
+        washed_out: "{{ expand(tick_colour)\n   | selectattr('attributes.hs_color.1',
+          'lt', 95)\n   | list | count > 0 }}"
+        tick_hs: "{%- set d = -21 if up else 21 -%} {%- set ns = namespace(o=[]) -%}
+          {%- for st in expand(tick_colour) -%}\n  {%- set h = st.attributes.hs_color[0]
+          -%}\n  {%- set s = st.attributes.hs_color[1] -%}\n  {%- if (up and s > 5)
+          or (not up and s < 95) -%}\n    {%- set ns.o = ns.o + [{'light': st.entity_id,\n
+          \         'hs': [h, ([5, (s + d) | round(1), 100] | sort)[1]]}] -%}\n  {%-
+          endif -%}\n{%- endfor -%} {{ ns.o }}"
+        follow_hs: "{%- set ns = namespace(l=[], o=[]) -%} {%- for st in expand(tick_colour)
+          -%}\n  {%- set m = tick_hs | selectattr('light', 'eq', st.entity_id)\n              |
+          list -%}\n  {%- set ns.l = ns.l + [m[0].hs[1] if m\n                         else
+          st.attributes.hs_color[1]] -%}\n{%- endfor -%} {%- if ns.l -%}\n  {%- set
+          level = ns.l | median | round(1) -%}\n  {%- for st in expand(follow_colour)
+          -%}\n    {%- set h = st.attributes.hs_color[0] -%}\n    {%- set s = st.attributes.hs_color[1]
+          -%}\n    {%- set n = [s, level] | min if up else [s, level] | max -%}\n
+          \   {%- if (n - s) | abs >= 1 -%}\n      {%- set ns.o = ns.o + [{'light':
+          st.entity_id,\n                              'hs': [h, n]}] -%}\n    {%-
+          endif -%}\n  {%- endfor -%}\n{%- endif -%} {{ ns.o }}"
+        follow_now: '{{ follow_hs | selectattr(''light'', ''in'', lifx_plain) | list
+          }}'
+        follow_later: '{{ follow_hs | rejectattr(''light'', ''in'', lifx_plain) |
+          list }}'
+    - if:
+      - condition: template
+        value_template: '{{ new_turn }}'
+      then:
+      - action: counter.set_value
+        target:
+          entity_id: '{{ tick_counter }}'
+        data:
+          value: 1
+      else:
+      - action: counter.increment
+        target:
+          entity_id: '{{ tick_counter }}'
+    - variables:
+        tick_no: '{{ states(tick_counter) | int(1) }}'
+        slow_tick: '{{ (tick_no - 1) % (slow_every | int(4)) == 0 }}'
     - choose:
       - conditions:
-        - condition: numeric_state
-          entity_id: !input target_light
-          attribute: brightness
-          above: 253
         - condition: template
-          value_template: "{{ expand(controlled_light)\n   | selectattr('attributes.hs_color',
-            'defined')\n   | rejectattr('attributes.hs_color', 'none')\n   | rejectattr('attributes.color_mode',
-            'eq', 'color_temp')\n   | selectattr('attributes.hs_color.1', 'lt', 95)\n
-            \  | list | count > 0 }}\n"
+          value_template: '{{ at_max and (up or washed_out) }}'
         sequence:
-        - variables:
-            lights_desaturated: "{{ expand(controlled_light)\n   | selectattr('attributes.hs_color',
-              'defined')\n   | rejectattr('attributes.hs_color', 'none')\n   | rejectattr('attributes.color_mode',
-              'eq', 'color_temp')\n   | selectattr('attributes.hs_color.1', 'lt',
-              95)\n   | map(attribute='entity_id') | list }}\n"
         - repeat:
-            for_each: '{{ lights_desaturated }}'
+            for_each: "{{ tick_hs + follow_now\n   + (follow_later if slow_tick else
+              []) }}"
             sequence:
-            - action: light.turn_on
-              metadata: {}
-              data:
-                hs_color: '{% set sat = ((state_attr(repeat.item,''hs_color'') ).1
-                  + 21) %} {{[state_attr(repeat.item,''hs_color'').0] +  [([0, sat,
-                  100]|sort)[1]] }}
-
-                  '
-                transition: 1
+            - action: script.turn_on
               target:
-                entity_id: '{{ repeat.item }}
-
-                  '
+                entity_id: script.set_one_light_to_an_hs_color
+              data:
+                variables:
+                  target_light: '{{ repeat.item.light }}'
+                  hs_color: '{{ repeat.item.hs }}'
+        - if:
+          - condition: template
+            value_template: "{{ (not slow_tick and follow_later | count > 0)\n   or
+              morphing | count > 0 }}"
+          then:
+          - delay:
+              seconds: 1
+          - if:
+            - condition: template
+              value_template: '{{ not slow_tick and follow_later | count > 0 }}'
+            then:
+            - repeat:
+                for_each: '{{ follow_later }}'
+                sequence:
+                - action: script.turn_on
+                  target:
+                    entity_id: script.set_one_light_to_an_hs_color
+                  data:
+                    variables:
+                      target_light: '{{ repeat.item.light }}'
+                      hs_color: '{{ repeat.item.hs }}'
+          - if:
+            - condition: template
+              value_template: '{{ morphing | count > 0 }}'
+            then:
+            - event: lifx_morph_refresh
+              event_data:
+                lights: '{{ morphing }}'
       default:
-      - action: light.turn_on
-        metadata: {}
-        data:
-          transition: 1
-          brightness_step_pct: -15
-        target:
-          entity_id: !input target_light
+      - if:
+        - condition: template
+          value_template: '{{ throttle and lifx_plain | count > 0 }}'
+        then:
+        - repeat:
+            for_each: '{{ lifx_plain }}'
+            sequence:
+            - action: script.turn_on
+              target:
+                entity_id: script.set_one_light_to_a_brightness
+              data:
+                variables:
+                  target_light: '{{ repeat.item }}'
+                  brightness: '{{ target_brightness }}'
+      - if:
+        - condition: template
+          value_template: '{{ throttle and other_slow | count > 0 }}'
+        then:
+        - action: script.turn_on
+          target:
+            entity_id: script.set_lights_to_a_brightness
+          data:
+            variables:
+              target_lights: '{{ other_slow }}'
+              brightness: '{{ target_brightness }}'
+      - if:
+        - condition: template
+          value_template: '{{ (fast_lights if throttle else members) | count > 0 }}'
+        then:
+        - action: light.turn_on
+          target:
+            entity_id: '{{ fast_lights if throttle else members }}'
+          data:
+            brightness: '{{ target_brightness }}'
+            transition: 1
+      - if:
+        - condition: template
+          value_template: '{{ throttle and slow_tick and morphing | count > 0 }}'
+        then:
+        - event: lifx_morph_refresh
+          event_data:
+            lights: '{{ morphing }}'
+      - if:
+        - condition: template
+          value_template: "{{ throttle and ((not slow_tick and morphing | count >
+            0)\n                 or lifx_plain | count > 0) }}"
+        then:
+        - delay:
+            seconds: 1
+        - if:
+          - condition: template
+            value_template: '{{ lifx_plain | count > 0 }}'
+          then:
+          - repeat:
+              for_each: '{{ lifx_plain }}'
+              sequence:
+              - action: script.turn_on
+                target:
+                  entity_id: script.set_one_light_to_a_brightness
+                data:
+                  variables:
+                    target_light: '{{ repeat.item }}'
+                    brightness: '{{ target_brightness }}'
+        - if:
+          - condition: template
+            value_template: '{{ not slow_tick and morphing | count > 0 }}'
+          then:
+          - event: lifx_morph_refresh
+            event_data:
+              lights: '{{ morphing }}'
 - delay:
     hours: 0
     minutes: 0
