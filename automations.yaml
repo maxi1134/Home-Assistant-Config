@@ -1392,14 +1392,14 @@
   actions:
   - alias: Wait up to 30 min for the microwave to stop
     wait_for_trigger:
-    - alias: Microwave below 5 W for 5 s
+    - alias: Microwave below 50 W for 5 s
       entity_id:
       - sensor.plug_kitchen_microwave_electric_consumption_w
       for:
         hours: 0
         minutes: 0
         seconds: 5
-      below: 5
+      below: 50
       trigger: numeric_state
     continue_on_timeout: false
     timeout:
@@ -2166,13 +2166,14 @@
   mode: single
 - id: '1715717946486'
   alias: Doorbell Main automation
-  description: 'When the doorbell button is pressed (any press type) or the doorbell
-    camera sees a visitor, and the door has not already rung, marks the door as rung
-    and snapshots the front door camera. It then shows the camera on the QuickBars
-    TVs and sends an important house alert: blue light flash, ''Someone is at the
-    front door!'', the camera stream on idle TVs and a phone notification with unlock,
-    reply and security buttons. During a neon UV party a second, red alert is sent
-    as well.'
+  description: 'When the doorbell button is pressed (any press type), the doorbell
+    camera sees a visitor, or someone knocks on the front door (front_door_knock event
+    from ''Front door: knocks ring the doorbell, hammering alerts Maxi''), and the
+    door has not already rung, marks the door as rung and snapshots the front door
+    camera. It then shows the camera on the QuickBars TVs and sends an important house
+    alert: blue light flash, ''Someone is at the front door!'', the camera stream
+    on idle TVs and a phone notification with unlock, reply and security buttons.
+    During a neon UV party a second, red alert is sent as well.'
   triggers:
   - alias: Doorbell button long press
     device_id: bfcdf595a35cd8a0565307760602cc7d
@@ -2210,6 +2211,9 @@
     - binary_sensor.front_doorbell_camera_visitor
     to:
     - 'on'
+  - alias: Someone knocks on the front door (vibration sensor)
+    trigger: event
+    event_type: front_door_knock
   conditions:
   - alias: Front outside door is not open
     condition: not
@@ -2282,7 +2286,7 @@
                   title: Enter Text
                 - action: URI
                   title: Security Tab
-                  uri: /maxi-mobile/main-view#security_popup
+                  uri: /maxi-mobile/main-view-new#security_popup
           action: script.broadcast_alert_in_the_house
     - alias: Broadcast doorbell alert with blue lights
       metadata: {}
@@ -2304,7 +2308,7 @@
               title: Enter Text
             - action: URI
               title: Security Tab
-              uri: /maxi-mobile/main-view#security_popup
+              uri: /maxi-mobile/main-view-new#security_popup
       action: script.broadcast_alert_in_the_house
   - alias: Wait 1 minute
     delay:
@@ -3257,10 +3261,13 @@
   mode: single
 - id: '1717354512446'
   alias: Alert when there is motion inside during arm away and trigger alarm
-  description: When a door stays open for 10 seconds or an interior motion sensor
-    changes state while the alarm is armed away or on vacation (or already triggered),
+  description: 'When a door stays open for 10 seconds or an interior motion sensor
+    detects motion while the alarm is armed away or on vacation (or already triggered),
     turns off music following and all lights, notifies Maxi with the area and a camera
-    snapshot, rings Maxi's phone and triggers the alarm if it isn't already.
+    snapshot, rings Maxi''s phone and triggers the alarm if it isn''t already. Only
+    a motion sensor turning on counts: one dropping off Zigbee (unavailable), reconnecting,
+    clearing or coming back after a restart is ignored, since those changes caused
+    false alarms on 2026-11-20 and 2026-11-21.'
   triggers:
   - alias: A door opens for 10 s
     entity_id:
@@ -3280,7 +3287,7 @@
     - 'on'
     trigger: state
     enabled: true
-  - alias: An interior motion sensor changes
+  - alias: An interior motion sensor detects motion
     trigger: state
     entity_id:
     - binary_sensor.sensor_salon_motion
@@ -3290,6 +3297,7 @@
     - binary_sensor.sensor_kitchen_motion
     - binary_sensor.sensor_server_motion
     - binary_sensor.sensor_hotbox_down_entry_motion
+    to: 'on'
   conditions:
   - alias: Alarm armed away/vacation or triggered
     condition: or
@@ -3976,8 +3984,8 @@
         channel: security_alerts_notifications
         actions:
         - action: URI
-          title: Open Cameras
-          uri: /maxi-mobile/main-view#cameras
+          title: Open Camera
+          uri: /security-cameras/back_door_camera
     action: notify.maxi_notification_group
   - alias: Flash red until nobody is seen for 10 s
     repeat:
@@ -4704,12 +4712,12 @@
                   actions:
                   - action: URI
                     title: Security Tab
-                    uri: /maxi-mobile/main-view#security_popup
+                    uri: /maxi-mobile/main-view-new#security_popup
                   - action: REPLY
                     title: Enter Text
                   - action: URI
-                    title: Open Cameras
-                    uri: /maxi-mobile/main-view#cameras
+                    title: Open Camera
+                    uri: /security-cameras/front_door_camera
             action: script.broadcast_alert_in_the_house
             continue_on_error: true
           - alias: Show the welcome text again
@@ -4765,12 +4773,12 @@
                 actions:
                 - action: URI
                   title: Security Tab
-                  uri: /maxi-mobile/main-view#security_popup
+                  uri: /maxi-mobile/main-view-new#security_popup
                 - action: REPLY
                   title: Enter Text
                 - action: URI
-                  title: Open Cameras
-                  uri: /maxi-mobile/main-view#cameras
+                  title: Open Camera
+                  uri: /security-cameras/front_door_camera
           action: script.broadcast_alert_in_the_house
           alias: 'Otherwise: doorbell-style announcement'
   mode: restart
@@ -5545,10 +5553,10 @@
     entity_id: input_boolean.party_mode
     state: 'on'
     enabled: false
-  - alias: Average speaker volume above 40 percent
+  - alias: Average speaker volume above 25 percent
     condition: numeric_state
     entity_id: sensor.template_average_unmuted_speakers_volume
-    above: 30
+    above: 25
     note: 'The sensor is in percent (0-100) and averages volume sliders. This automation
       only runs during a party, when Music Assistant caps the WiiMs and scales their
       sliders, so party_volume_device() turns the reading back into device percent:
@@ -5592,11 +5600,11 @@
         message: Police detected at the front door
         title: Police Alert
       action: notify.maxi_notification_group
-    - alias: Set five speakers to 30%
+    - alias: Set five speakers to 24%
       action: media_player.volume_set
       metadata: {}
       data:
-        volume_level: '{% from ''party_volume.jinja'' import party_volume %}{{ party_volume(0.3,
+        volume_level: '{% from ''party_volume.jinja'' import party_volume %}{{ party_volume(0.24,
           [''media_player.mass_hallway_wiim_speaker'', ''media_player.mass_workshop_wiim_speaker'',
           ''media_player.mass_kitchen_wiim_speaker'', ''media_player.mass_salon_wiim_speaker'',
           ''media_player.mass_lounge_wiim_speaker'']) }}'
@@ -5607,14 +5615,16 @@
         - media_player.mass_kitchen_wiim_speaker
         - media_player.mass_salon_wiim_speaker
         - media_player.mass_lounge_wiim_speaker
-    - alias: Set the home speaker group to 28%
-      action: media_player.volume_set
+        - media_player.mass_hotbox_wiim_speaker
+        - media_player.mass_patio_wiim_speaker
+    - delay:
+        hours: 0
+        minutes: 0
+        seconds: 1
+        milliseconds: 500
+    - action: script.equalize_home_group_volume
       metadata: {}
-      data:
-        volume_level: '{% from ''party_volume.jinja'' import party_volume %}{{ party_volume(0.28,
-          ''media_player.group_mass_home_group_speakers'') }}'
-      target:
-        entity_id: media_player.group_mass_home_group_speakers
+      data: {}
   mode: single
 - id: '1732911162102'
   alias: Assist Trigger find my phone
@@ -6673,7 +6683,6 @@
     target:
       entity_id:
       - cover.cover_hotbox_blinds
-      - cover.cover_hotbox_bed_door
     enabled: true
   - alias: Fade out hotbox lights and screens over 10 s
     action: light.turn_off
@@ -6691,7 +6700,7 @@
     metadata: {}
     target:
       entity_id:
-      - light.kiosk_hotbox_desk_tablet_screen
+      - light.hotbox_desktop_tablet_screen
       - switch.hotbox_hotbox_bed_tablet_screen
     data: {}
   - alias: Turn off the hotbox Roku
@@ -6705,7 +6714,7 @@
     metadata: {}
     target:
       entity_id:
-      - light.kiosk_hotbox_desk_tablet_screen
+      - light.hotbox_desktop_tablet_screen
       - switch.hotbox_hotbox_bed_tablet_screen
     data: {}
   mode: single
@@ -7874,12 +7883,12 @@
     party, Maxi is around Montreal, and either parking high alert is on or Myriam
     (or her car) is here, snapshots the camera that saw the person and sends Maxi
     a high-priority notification with buttons to blow the parking horn or open that
-    camera in the Reolink app.
+    camera's page on the Security cameras dashboard (/security-cameras/<camera>).
   triggers:
   - alias: Person at the parking exit
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.parking_zone_person_occupancy
     to:
     - 'on'
     id: parking_exit
@@ -7887,8 +7896,9 @@
   - alias: Person in the parking
     trigger: state
     entity_id:
-    - binary_sensor.parking_camera_person_occupancy
-    to: 'on'
+    - binary_sensor.parking_camera_parking_zone_person_occupancy
+    to:
+    - 'on'
     id: parking
     enabled: true
   - alias: Reolink parking camera sees a person
@@ -8016,8 +8026,7 @@
               title: Blow the horn for 2 minutes?
             - action: URI
               title: Open Camera
-              uri: 'intent://scan/#Intent;scheme=reolink;package=com.mcu.reolink;action=android.intent.action.VIEW;S.UID=95270004NZ8J1BQS;S.DEVNAME=Parking
-                Exit Camera;S.ALMTYPE=Person;S.ALMCHN=<CAM_CHANNEL_HERE>;S.ALMNAME=Detection;S.ALMTIME={{now().isoformat()}};end '
+              uri: /security-cameras/parking_exit_camera
             channel: security_alerts_notifications
         action: notify.maxi_notification_group
     - alias: Parking → snapshot and notify
@@ -8049,8 +8058,7 @@
               title: Blow the horn for 2 minutes?
             - action: URI
               title: Open Camera
-              uri: 'intent://scan/#Intent;scheme=reolink;package=com.mcu.reolink;action=android.intent.action.VIEW;S.UID=95270008OTDJDYBC;S.DEVNAME=Parking
-                Camera;S.ALMTYPE=Person;S.ALMCHN=<CAM_CHANNEL_HERE>;S.ALMNAME=Detection;S.ALMTIME={{now().isoformat()}};end '
+              uri: /security-cameras/parking_camera
             channel: security_alerts_notifications
         action: notify.maxi_notification_group
     - alias: Reolink parking → snapshot and notify
@@ -8081,8 +8089,7 @@
               title: Blow the horn for 2 minutes?
             - action: URI
               title: Open Camera
-              uri: 'intent://scan/#Intent;scheme=reolink;package=com.mcu.reolink;action=android.intent.action.VIEW;S.UID=95270008OTDJDYBC;S.DEVNAME=Parking
-                Camera;S.ALMTYPE=Person;S.ALMCHN=<CAM_CHANNEL_HERE>;S.ALMNAME=Detection;S.ALMTIME={{now().isoformat()}};end '
+              uri: /security-cameras/parking_camera
             channel: security_alerts_notifications
         action: notify.maxi_notification_group
     - alias: Reolink parking exit → snapshot and notify
@@ -8113,8 +8120,7 @@
               title: Blow the horn for 2 minutes?
             - action: URI
               title: Open Camera
-              uri: 'intent://scan/#Intent;scheme=reolink;package=com.mcu.reolink;action=android.intent.action.VIEW;S.UID=95270004NZ8J1BQS;S.DEVNAME=Parking
-                Exit Camera;S.ALMTYPE=Person;S.ALMCHN=<CAM_CHANNEL_HERE>;S.ALMNAME=Detection;S.ALMTIME={{now().isoformat()}};end '
+              uri: /security-cameras/parking_exit_camera
             channel: security_alerts_notifications
         action: notify.maxi_notification_group
   mode: parallel
@@ -8165,7 +8171,7 @@
           ttl: 0
           priority: high
         title: Security breach
-      action: notify.mobile_app_phone_myriam
+      action: notify.myriam_notification_group
   - alias: Empty parallel block (does nothing)
     parallel: []
   - alias: If only Lylou is home
@@ -8671,7 +8677,7 @@
     metadata: {}
     data: {}
     target:
-      entity_id: siren.reolink_back_door_camera_siren
+      entity_id: siren.back_door_camera_siren
   - alias: Wait up to 5 min for nobody for 15 s
     wait_for_trigger:
     - alias: Back door camera clear for 15 s
@@ -8702,7 +8708,7 @@
     metadata: {}
     data: {}
     target:
-      entity_id: siren.reolink_back_door_camera_siren
+      entity_id: siren.back_door_camera_siren
   mode: single
 - id: '1743869107759'
   alias: Update cloudflare when IP changes
@@ -9195,6 +9201,8 @@
       - ''
       camera:
       - camera.front_door_camera
+      - camera.front_window_camera
+      - camera.reolink_front_doorbell
       notify_device: 351e8ae8a89482b8a4b05785f651bf91
       title: Front Door Presence Detected
       message: '{{ label }} detected - {{ camera_name }} at {{event[''after''][''start_time'']|timestamp_custom(''%H:%M'')}}'
@@ -9215,12 +9223,12 @@
       url_2: '{{base_url}}/api/camera_proxy_stream/camera.{{trigger.payload_json[''after''][''camera'']
         | lower | replace(''-'',''_'')}}?token={{state_attr( ''camera.'' ~ camera,
         ''access_token'')}}'
-      cooldown: 0
+      cooldown: 5
       attachment: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/snapshot.jpg?bbox=1'
       alert_once: true
       labels:
-      - package
       - person
+      - package
       review_severity:
       - alert
       - detection
@@ -9234,18 +9242,11 @@
       button_3: Blare the Front horn
       url_3: custom-{{ this.entity_id }}
       zones:
-      - front_door_loitering
+      - front_entrance_zone
+      - front_entrance_zone_window
+      - front_entrance_zone_doorbell
       zone_filter: true
-      master_condition:
-      - condition: state
-        entity_id: input_boolean.neighbours_having_a_party
-        state: 'off'
-      - condition: switch.is_on
-        target:
-          entity_id: input_boolean.waiting_package
-        options:
-          behavior: any
-          for: 00:00:00
+      master_condition: []
       loiter_timer: 20
       custom_filter: 'true'
       zone_order_enforced: false
@@ -13918,39 +13919,6 @@
       title: Myriam is nearing home!
     action: notify.maxi_notification_group
   mode: restart
-- id: '1759251903732'
-  alias: Alert myriam when lylou nears home
-  description: Sends a mobile notification to Myriam when Lylou arrives home, but
-    only if Lylou has been away for at least 4 minutes and Myriam is not currently
-    home.
-  triggers:
-  - alias: Lylou arrives home
-    trigger: state
-    entity_id:
-    - person.lylou
-    from: not_home
-    to: home
-    id: lylou_arrives
-  conditions:
-  - alias: Lylou was away for over 240 s
-    condition: template
-    value_template: '{{  ((as_timestamp((now()) )   - (as_timestamp(trigger.from_state.last_changed))))
-      | float > 240 and trigger.from_state.state == ''not_home'' }}'
-  - alias: Myriam is not at Maxi's
-    condition: not
-    conditions:
-    - alias: Myriam is at Maxi's
-      condition: state
-      entity_id: binary_sensor.myriam_at_maxis
-      state: 'on'
-  actions:
-  - alias: 'Notify Myriam: Lylou is nearing home'
-    metadata: {}
-    data:
-      message: Lylou is nearing home!
-      title: Lylou is nearing home!
-    action: notify.myriam_notification_group
-  mode: restart
 - id: '1759518333967'
   alias: Turn on Jukebox Public queue when party mode turns on
   description: Loads the Music Assistant party jukebox page on the kitchen and workshop
@@ -14230,7 +14198,7 @@
             ttl: 0
             priority: high
           title: Security breach
-        action: notify.mobile_app_phone_myriam
+        action: notify.myriam_notification_group
       - alias: Wait up to 3 min for a stop tap
         wait_for_trigger:
         - alias: Stop-parking-horn button tapped
@@ -17649,7 +17617,7 @@
           ttl: 0
           priority: high
         title: Security breach
-      action: notify.mobile_app_phone_myriam
+      action: notify.myriam_notification_group
   - alias: 'Notify Maxi: parking horn started'
     metadata: {}
     data:
@@ -19783,7 +19751,7 @@
     trigger: numeric_state
     entity_id:
     - cover.cover_hotbox_bed_door
-    below: 5
+    below: 80
     attribute: current_position
   - alias: Curtain closed for 1 min
     trigger: state
@@ -19819,7 +19787,7 @@
     entity_id:
     - cover.cover_hotbox_bed_door
     attribute: current_position
-    above: 50
+    above: 80
   conditions:
   - alias: Hotbox bed fan is on
     condition: state
@@ -23196,3 +23164,641 @@
       continue_on_error: true
   mode: single
   max_exceeded: silent
+- id: '1794599714039'
+  alias: Speak Myriam's reply to Maxi's message
+  description: 'When Myriam answers a "Message from Maxi" notification (script.send_message_to_myriam)
+    with its Reply field, says "Myriam replied: <text>" in the assistant''s voice
+    (NabuDemon): on the voice assistant Maxi dictated the message to (its id rides
+    in the notification tag), plus on every house speaker while Maxi is alone (binary_sensor.maxi_alone;
+    the patio only when he is out there) or on the speaker in his room (sensor.maxi_location_by_petro_v2)
+    when he is not. Each room hears it once: speakers in the dictating assistant''s
+    room stay quiet (a synced Home Group member there leaves the group for the announcement
+    and goes back), and a room without a speaker gets a voice assistant there instead.
+    Nothing plays in the bedroom while someone sleeps there. Every reply also goes
+    to Maxi''s phone (notify.maxi_notification_group); while he is not home that is
+    the only place it goes.'
+  triggers:
+  - alias: Someone answers a notification with its Reply field
+    trigger: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: REPLY
+  conditions:
+  - alias: It answers a Message from Maxi, or it comes from Myriam's phone
+    condition: template
+    value_template: '{{ (trigger.event.data.tag | default('''') | string).startswith(''maxi_message:'')
+      or trigger.event.context.user_id == ''b067d88de69e4b05ae24e264807ad4b6'' }}'
+  - alias: The reply has text
+    condition: template
+    value_template: '{{ (trigger.event.data.reply_text | default('''') | string |
+      trim) != '''' }}'
+  actions:
+  - alias: Read the reply, where the message was dictated and where Maxi is
+    note: Android sends every data field of the notification back with the action,
+      so the tag maxi_message:<satellite or app>:<ms> says which voice assistant took
+      the message. Myriam's user id is the fallback for a reply that lost its tag.
+      'entrance' counts as the hallway, like the phone-ring automation. synced = Home
+      Group members on the group's queue while it is on; the member list is not trusted
+      while it is off (it shrank to the hotbox alone on 2026-11-13).
+    variables:
+      reply: '{{ trigger.event.data.reply_text | string | trim }}'
+      speech: 'Myriam replied: {{ reply }}'
+      origin: '{% set p = (trigger.event.data.tag | default('''') | string).split('':'')
+        %}{{ p[1] if p | count == 3 and p[0] == ''maxi_message'' else ''app'' }}'
+      maxi_home: '{{ is_state(''person.maximiliano'', ''home'') }}'
+      alone: '{{ is_state(''binary_sensor.maxi_alone'', ''on'') }}'
+      room: '{% set r = states(''sensor.maxi_location_by_petro_v2'') | lower %}{{
+        {''entrance'': ''hallway''}.get(r, r) }}'
+      sleeper_in_bedroom: '{{ is_state(''input_boolean.sleeper_in_bedroom'', ''on'')
+        }}'
+      home_group: media_player.group_mass_home_group_speakers
+      group_on: '{{ not is_state(''media_player.group_mass_home_group_speakers'',
+        [''off'', ''unavailable'', ''unknown'']) }}'
+      synced: '{% set g = ''media_player.group_mass_home_group_speakers'' %}{{ (state_attr(g,
+        ''group_members'') or []) | select(''is_state_attr'', ''active_queue'', state_attr(g,
+        ''active_queue'')) | reject(''is_state'', [''unavailable'', ''unknown''])
+        | list if group_on else [] }}'
+  - alias: Decide who says it, each room once
+    note: 'House speakers = the Music Assistant WiiM and VPE players (mass_<room>_wiim/vpe_speaker),
+      by the room in their id. Alone: all of them but the patio (unless Maxi is there);
+      not alone: the one in his room. Left out: the dictating assistant''s room (it
+      speaks there) and the bedroom while someone sleeps. While the Home Group is
+      on, alone goes through the group and its members in the assistant''s room are
+      pulled out (pull); not alone, his room''s synced speaker is pulled out and spoken
+      to directly, like the phone-ring automation. No speaker in his room: a voice
+      assistant there (room_satellite). Satellite rooms: their area, the two area-less
+      kiosks by name, server_2 = server.'
+    variables:
+      plan: "{%- set fixed = {'assist_satellite.kiosk_workshop_tv_tablet_assist_satellite':
+        'workshop', 'assist_satellite.kiosk_satellite_assist_satellite': 'closet'}
+        -%}\n{%- set alias = {'server_2': 'server', 'entrance': 'hallway'} -%}\n{%-
+        set valid = ['bathroom', 'bedroom', 'closet', 'hallway', 'hotbox', 'kitchen',
+        'lounge', 'patio', 'salon', 'server', 'workshop'] -%}\n{%- set ns = namespace(speak=[],
+        pull=[], wanted=[], room_satellite='', satellite='', satellite_room='') -%}\n{%-
+        if origin.startswith('assist_satellite.') and states(origin) not in ['unavailable',
+        'unknown'] -%}\n  {%- set a = fixed.get(origin) or area_id(origin) or '' -%}\n
+        \ {%- set ns.satellite = origin -%}{%- set ns.satellite_room = alias.get(a,
+        a) -%}\n{%- endif -%}\n{%- if maxi_home -%}\n  {%- set house = integration_entities('music_assistant')
+        | select('match', 'media_player[.]mass_[a-z]+_(wiim|vpe)_speaker$')\n        |
+        reject('is_state', ['unavailable', 'unknown']) | list -%}\n  {%- for p in
+        house -%}\n    {%- set r = p.split('.')[1].split('_')[1] -%}\n    {%- set
+        here = (r != 'patio' or room == 'patio') if alone else r == room -%}\n    {%-
+        if here and r != ns.satellite_room and not (r == 'bedroom' and sleeper_in_bedroom)
+        -%}\n      {%- set ns.wanted = ns.wanted + [p] -%}\n    {%- endif -%}\n  {%-
+        endfor -%}\n  {%- if alone and group_on -%}\n    {%- set ns.speak = ([home_group]
+        if ns.wanted | select('in', synced) | list | count > 0 else []) + (ns.wanted
+        | reject('in', synced) | list) -%}\n    {%- set ns.pull = synced | select('search',
+        '^media_player[.]mass_' ~ ns.satellite_room ~ '_') | list if ns.satellite_room
+        else [] -%}\n  {%- else -%}\n    {%- set ns.speak = ns.wanted -%}\n    {%-
+        set ns.pull = ns.wanted | select('in', synced) | list -%}\n  {%- endif -%}\n
+        \ {%- if not alone and ns.wanted | count == 0 and room in valid and room !=
+        ns.satellite_room and not (room == 'bedroom' and sleeper_in_bedroom) -%}\n
+        \   {%- for s in states.assist_satellite | rejectattr('state', 'in', ['unavailable',
+        'unknown']) | map(attribute='entity_id') -%}\n      {%- set a = fixed.get(s)
+        or area_id(s) or '' -%}\n      {%- if alias.get(a, a) == room and not ns.room_satellite
+        -%}{%- set ns.room_satellite = s -%}{%- endif -%}\n    {%- endfor -%}\n  {%-
+        endif -%}\n{%- endif -%}\n{{ {'satellite': ns.satellite, 'satellite_room':
+        ns.satellite_room, 'speak': ns.speak, 'pull': ns.pull,\n    'room_satellite':
+        ns.room_satellite} }}\n"
+  - alias: Take the pulled speakers out of the Home Group
+    if:
+    - '{{ plan.pull | count > 0 }}'
+    then:
+    - alias: Leave the Home Group
+      action: media_player.unjoin
+      target:
+        entity_id: '{{ plan.pull }}'
+      continue_on_error: true
+    - alias: Wait until they are out (max 5 s)
+      wait_template: '{{ plan.pull | select(''in'', state_attr(home_group, ''group_members'')
+        or []) | list | count == 0 }}'
+      timeout: 5
+  - alias: Say it everywhere at once
+    parallel:
+    - alias: On the voice assistant the message was dictated to
+      if:
+      - '{{ maxi_home and plan.satellite != '''' }}'
+      then:
+      - action: assist_satellite.announce
+        target:
+          entity_id: '{{ plan.satellite }}'
+        data:
+          message: '{{ speech }}'
+        continue_on_error: true
+    - alias: On a voice assistant in Maxi's room (it has no speaker)
+      if:
+      - '{{ plan.room_satellite != '''' }}'
+      then:
+      - action: assist_satellite.announce
+        target:
+          entity_id: '{{ plan.room_satellite }}'
+        data:
+          message: '{{ speech }}'
+        continue_on_error: true
+    - alias: On the speakers
+      if:
+      - '{{ plan.speak | count > 0 }}'
+      then:
+      - action: tts.speak
+        target:
+          entity_id: tts.openai_tts_nabudemon
+        data:
+          cache: false
+          media_player_entity_id: '{{ plan.speak }}'
+          message: '{{ speech }}'
+        continue_on_error: true
+    - alias: On Maxi's phone, always (Maxi 2026-11-13)
+      action: notify.maxi_notification_group
+      data:
+        title: Myriam replied
+        message: '{{ reply }}'
+        data:
+          priority: high
+          channel: Messages from Myriam
+          importance: high
+          notification_icon: mdi:message-reply-text
+      continue_on_error: true
+  - alias: Put the pulled speakers back in the Home Group
+    if:
+    - '{{ plan.pull | count > 0 }}'
+    then:
+    - alias: Rejoin
+      action: media_player.join
+      target:
+        entity_id: '{{ home_group }}'
+      data:
+        group_members: '{{ plan.pull }}'
+      continue_on_error: true
+    - alias: Check they are back (max 10 s)
+      wait_template: '{{ plan.pull | reject(''in'', state_attr(home_group, ''group_members'')
+        or []) | list | count == 0 }}'
+      timeout: 10
+    - alias: Try once more if they are not
+      if:
+      - '{{ not wait.completed }}'
+      then:
+      - action: media_player.join
+        target:
+          entity_id: '{{ home_group }}'
+        data:
+          group_members: '{{ plan.pull }}'
+        continue_on_error: true
+  mode: queued
+  max: 5
+- id: '1795280279104'
+  alias: 'Alarm: night vibration on the windows and back door'
+  description: 'While the alarm is armed for the night, reads the vibration sensors
+    on the salon window (front balcony), the kitchen back door and the hotbox window
+    (back balcony). The front door is handled by "Front door: knocks ring the doorbell,
+    hammering alerts Maxi". A hit is ignored as normal use when someone moved inside
+    next to it in the last 2 minutes (PIR motion for the two windows, so someone sleeping
+    in the salon or hotbox doesn''t switch them off; the kitchen motion group for
+    the door), when that balcony''s door is open or was opened or closed in the last
+    10 minutes, when that door''s lock moved in the last minute, during a back-yard
+    party (back side), and for the kitchen back door when the door opens or its lock
+    moves within 10 s after the hit. A hit is confirmed when Frigate saw a person
+    in that opening''s zone in the last 60 s, or when the camera is down and it is
+    the second hit within 2 minutes. Confirmed: script.security_alert_in_maxis_room
+    announces it on the speaker and TV of the room Maxi sleeps in, shows the camera
+    on that TV and sends a high-priority notification. Not confirmed: a silent notification
+    with a snapshot, and that balcony''s light on for 3 minutes. While the room''s
+    window AC draws over 150 W (compressor running), only confirmed hits count. The
+    back horn is not touched: in scared mode it already sounds on Frigate person detection.'
+  triggers:
+  - alias: Salon window vibrates
+    trigger: state
+    entity_id: binary_sensor.sensor_salon_window_vibration_sensor
+    from: 'off'
+    to: 'on'
+    id: salon_window
+    variables:
+      opening: salon window
+      zones:
+      - binary_sensor.front_of_window_person_occupancy
+      inside:
+      - binary_sensor.sensor_salon_motion
+      ac_power: sensor.plug_salon_air_purifier_electric_consumption_w
+      side_door: binary_sensor.sensor_front_outside_door_contact
+      side_lock: lock.lock_front_door
+      side_light: light.front_door_light
+      camera: camera.front_door_camera
+      camera_person: binary_sensor.front_door_camera_person_occupancy
+      stream: front_door_camera_sub
+  - alias: Kitchen back door vibrates
+    trigger: state
+    entity_id: binary_sensor.sensor_kitchen_back_door_vibration_sensor
+    from: 'off'
+    to: 'on'
+    id: kitchen_back_door
+    variables:
+      opening: kitchen back door
+      zones:
+      - binary_sensor.back_door_presence_person_occupancy
+      - binary_sensor.back_entrance_presence_person_occupancy
+      - binary_sensor.back_door_loitering_person_occupancy
+      - binary_sensor.back_door_camera_person_occupancy
+      inside:
+      - binary_sensor.group_kitchen_motion_occupancy
+      ac_power: ''
+      side_door: binary_sensor.sensor_back_outside_door_contact
+      side_lock: lock.back_door
+      side_light: light.back_door_light
+      camera: camera.back_door_camera
+      camera_person: binary_sensor.back_door_camera_person_occupancy
+      stream: back_door_camera_sub
+  - alias: Hotbox window vibrates
+    trigger: state
+    entity_id: binary_sensor.sensor_hotbox_window_vibration_sensor
+    from: 'off'
+    to: 'on'
+    id: hotbox_window
+    variables:
+      opening: hotbox window
+      zones:
+      - binary_sensor.hotbox_window_presence_person_occupancy
+      - binary_sensor.back_door_camera_person_occupancy
+      inside:
+      - binary_sensor.sensor_hotbox_top_motion
+      - binary_sensor.sensor_hotbox_down_motion
+      - binary_sensor.sensor_hotbox_down_entry_motion
+      ac_power: sensor.hotbox_plug_hotbox_ac_electric_consumption_w
+      side_door: binary_sensor.sensor_back_outside_door_contact
+      side_lock: lock.back_door
+      side_light: light.back_door_light
+      camera: camera.back_door_camera
+      camera_person: binary_sensor.back_door_camera_person_occupancy
+      stream: back_door_camera_sub
+  conditions:
+  - alias: Alarm is armed for the night
+    condition: state
+    entity_id: alarm_control_panel.home_alarm
+    state: armed_night
+  - alias: No back-yard party (back side only)
+    condition: template
+    value_template: "{{ side_door != 'binary_sensor.sensor_back_outside_door_contact'\n
+      \  or is_state('input_boolean.party_in_the_back_yard', 'off') }}"
+  - alias: Nobody moved inside next to it in the last 2 minutes
+    condition: template
+    value_template: "{%- set recent = now() - timedelta(seconds=120) -%} {{ expand(inside)
+      | selectattr('state', 'eq', 'on') | list | count == 0\n   and expand(inside)
+      | selectattr('last_changed', 'gt', recent) | list | count == 0 }}"
+  - alias: Nobody went out on that balcony (its door shut and untouched for 10 minutes)
+    condition: template
+    value_template: "{{ not is_state(side_door, 'on')\n   and (now() - states[side_door].last_changed).total_seconds()
+      > 600 }}"
+  - alias: That door's lock has not moved in the last minute
+    condition: template
+    value_template: "{{ states(side_lock) in ['unknown', 'unavailable']\n   or (now()
+      - states[side_lock].last_changed).total_seconds() > 60 }}"
+  actions:
+  - alias: Kitchen back door - wait 10 s in case someone is unlocking or opening it
+    if:
+    - condition: trigger
+      id: kitchen_back_door
+    then:
+    - wait_for_trigger:
+      - trigger: state
+        entity_id: binary_sensor.sensor_back_outside_door_contact
+        to: 'on'
+      - trigger: state
+        entity_id: lock.back_door
+      timeout:
+        seconds: 10
+      continue_on_timeout: true
+    - alias: Stop if the door opened or its lock moved (normal use)
+      if:
+      - '{{ wait.trigger is not none }}'
+      then:
+      - stop: The kitchen back door was opened or unlocked (normal use)
+  - alias: Was a person seen at it? Is the window AC running?
+    variables:
+      seen: "{%- set recent = now() - timedelta(seconds=60) -%} {{ expand(zones) |
+        selectattr('state', 'eq', 'on') | list | count > 0\n   or expand(zones) |
+        selectattr('state', 'eq', 'off')\n      | selectattr('last_changed', 'gt',
+        recent) | list | count > 0 }}"
+      camera_down: '{{ states(camera_person) in [''unavailable'', ''unknown''] }}'
+      repeat_hit: '{{ (now() - trigger.from_state.last_changed).total_seconds() <
+        120 }}'
+      ac_running: '{{ ac_power != '''' and states(ac_power) | float(0) > 150 }}'
+      confirmed: '{{ seen or (camera_down and repeat_hit) }}'
+  - alias: While the window AC runs, only a person seen outside counts
+    condition: template
+    value_template: '{{ confirmed or not ac_running }}'
+  - alias: Confirmed or not
+    choose:
+    - alias: Confirmed - wake Maxi in the room he sleeps in
+      conditions:
+      - condition: template
+        value_template: '{{ confirmed }}'
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.security_alert_in_maxis_room
+        data:
+          variables:
+            opening: '{{ opening }}'
+            camera: '{{ camera }}'
+            stream: '{{ stream }}'
+    default:
+    - alias: Snapshot that balcony
+      action: camera.snapshot
+      target:
+        entity_id: '{{ camera }}'
+      data:
+        filename: /media/vibration_{{ trigger.id }}.png
+      continue_on_error: true
+    - alias: Silent notification to Maxi
+      action: notify.maxi_notification_group
+      continue_on_error: true
+      data:
+        title: 'Vibration: {{ opening }}'
+        message: The {{ opening }} vibrated at {{ now().strftime('%H:%M') }}{{ ',
+          again within 2 minutes' if repeat_hit else '' }}. Nobody was seen outside{{
+          ' (camera down)' if camera_down else '' }}.
+        data:
+          tag: vibration_{{ trigger.id }}
+          channel: Vibration sensors
+          importance: low
+          image: /media/local/vibration_{{ trigger.id }}.png
+    - alias: Light that balcony for 3 minutes if it was off
+      if:
+      - '{{ is_state(side_light, ''off'') }}'
+      then:
+      - action: light.turn_on
+        target:
+          entity_id: '{{ side_light }}'
+        data:
+          brightness_pct: 100
+        continue_on_error: true
+      - delay:
+          minutes: 3
+      - alias: Turn it back off unless a person was seen since (the person-light automations
+          own it then)
+        if:
+        - '{{ is_state(side_light, ''on'') and is_state(camera_person, ''off'') and
+          (now() - states[camera_person].last_changed).total_seconds() > 170 }}'
+        then:
+        - action: light.turn_off
+          target:
+            entity_id: '{{ side_light }}'
+          data:
+            transition: 30
+          continue_on_error: true
+  mode: parallel
+  max: 10
+  max_exceeded: silent
+- id: '1795280279105'
+  alias: 'Front door: knocks ring the doorbell, hammering alerts Maxi'
+  description: 'Reads the vibration sensor on the front door (the outside door with
+    the keypad lock) in every alarm mode. Normal use is ignored: the door open, the
+    door or its lock moved in the last minute, the inner entrance door moved or someone
+    moved in the entrance/hallway in the last 2 minutes, and anything where the door
+    opens or its lock or the inner door moves while the burst lasts. The first 10
+    s after the first hit are a settling time, so a keypad code or a key never counts
+    as a knock. After that, a knock fires the front_door_knock event (once per burst)
+    only while the doorbell camera still sees someone standing at the door (Frigate
+    person occupancy on the doorbell, checked 10 s after the first hit and again at
+    every later hit); the Doorbell Main automation treats it like a doorbell press
+    (its door_rang flag stops repeats). A burst ends after 20 s without vibration.
+    Hammering = 5 hits in one burst, or the door vibrating non-stop for 8 s (measured
+    while it is still going): a high-priority notification on the security alerts
+    channel with a front camera snapshot and buttons to blow the front horn or open
+    the cameras, then a 5-minute cooldown. Calibrated with Maxi on 2026-11-21: a visitor
+    knock is one 3 s pulse, about 10 s of pounding is one continuous 10 s pulse (pounding
+    never shows up as separate hits), a slammed door 3 to 6 s, and a keypad code unlocks
+    0.2 s after the first vibration. Since 2026-11-25: the neighbour''s door next
+    to ours, closed hard, also gives one 3 s pulse right after the neighbour walks
+    past our door, which rang the doorbell on 11-22, 11-24 and 11-25 while the rule
+    was "a person seen in the last 60 s"; each time the doorbell camera saw nobody
+    10 s later, while a real visitor stays in view waiting for an answer.'
+  triggers:
+  - alias: Front door vibrates
+    trigger: state
+    entity_id: binary_sensor.sensor_front_door_vibration_sensor
+    from: 'off'
+    to: 'on'
+  conditions:
+  - alias: Front door shut, and neither it nor its lock moved in the last minute
+    condition: template
+    value_template: "{{ not is_state('binary_sensor.sensor_front_outside_door_contact',
+      'on')\n   and (now() - states.binary_sensor.sensor_front_outside_door_contact.last_changed).total_seconds()
+      > 60\n   and (states('lock.lock_front_door') in ['unknown', 'unavailable']\n
+      \       or (now() - states.lock.lock_front_door.last_changed).total_seconds()
+      > 60) }}"
+  - alias: Nobody inside at the door (inner door and entrance/hallway quiet for 2
+      minutes)
+    condition: template
+    value_template: "{%- set recent = now() - timedelta(seconds=120) -%} {%- set entrance
+      = expand('binary_sensor.group_entrance_motion_occupancy') -%} {{ entrance |
+      selectattr('state', 'eq', 'on') | list | count == 0\n   and entrance | selectattr('last_changed',
+      'gt', recent) | list | count == 0\n   and states.binary_sensor.sensor_front_door_contact.last_changed
+      < recent }}"
+  actions:
+  - alias: Burst state and thresholds
+    variables:
+      start: '{{ now().timestamp() }}'
+      elapsed: 0
+      settled: false
+      seen: false
+      at_door: false
+      hits: 1
+      longest: 0
+      knocked: false
+      hammering: false
+      hammer_hits: 5
+      long_secs: 8
+      zones:
+      - binary_sensor.front_of_door_person_occupancy
+      - binary_sensor.front_door_loitering_person_occupancy
+      - binary_sensor.top_of_staircase_person_occupancy
+      - binary_sensor.reolink_front_doorbell_person_occupancy
+      - binary_sensor.front_doorbell_camera_person
+  - alias: Follow the burst until the door is quiet for 20 s
+    repeat:
+      while:
+      - '{{ not hammering and repeat.index <= 80 }}'
+      sequence:
+      - alias: Settled yet? Hammering yet?
+        variables:
+          elapsed: '{{ now().timestamp() - start }}'
+          settled: '{{ elapsed >= 10 }}'
+          longest: '{%- set v = states.binary_sensor.sensor_front_door_vibration_sensor
+            -%} {{ [longest, (now().timestamp() - as_timestamp(v.last_changed)) if
+            v.state == ''on'' else 0] | max }}'
+          hammering: '{{ settled and (hits >= hammer_hits or longest >= long_secs)
+            }}'
+          at_door: '{{ is_state(''binary_sensor.reolink_front_doorbell_person_occupancy'',
+            ''on'') }}'
+          seen: "{%- set recent = now() - timedelta(seconds=60) -%} {{ expand(zones)
+            | selectattr('state', 'eq', 'on') | list | count > 0\n   or expand(zones)
+            | selectattr('state', 'eq', 'off')\n      | selectattr('last_changed',
+            'gt', recent) | list | count > 0 }}"
+      - alias: A knock while the doorbell camera still sees someone standing at the
+          door = a doorbell press (once per burst; the neighbour's door slamming shakes
+          ours too, but the neighbour is gone by then)
+        if:
+        - '{{ settled and not knocked and at_door }}'
+        then:
+        - event: front_door_knock
+          event_data:
+            hits: '{{ hits }}'
+        - variables:
+            knocked: true
+      - alias: Unless hammering, wait for the next hit, the end of this one, or the
+          door being used
+        if:
+        - '{{ not hammering }}'
+        then:
+        - wait_for_trigger:
+          - trigger: state
+            entity_id: binary_sensor.sensor_front_door_vibration_sensor
+            from: 'off'
+            to: 'on'
+            id: hit
+          - trigger: state
+            entity_id: binary_sensor.sensor_front_door_vibration_sensor
+            from: 'on'
+            to: 'off'
+            id: quiet
+          - trigger: state
+            entity_id: binary_sensor.sensor_front_outside_door_contact
+            to: 'on'
+            id: door
+          - trigger: state
+            entity_id: lock.lock_front_door
+            id: door
+          - trigger: state
+            entity_id: binary_sensor.sensor_front_door_contact
+            id: door
+          timeout:
+            seconds: '{{ 20 if settled else ([10 - elapsed, 0.5] | max) }}'
+          continue_on_timeout: true
+        - choose:
+          - alias: Door opened, unlocked or inner door moved - normal use or answered,
+              stop
+            conditions:
+            - '{{ wait.trigger is not none and wait.trigger.id == ''door'' }}'
+            sequence:
+            - stop: The door was used or answered
+          - alias: 20 s without a new hit
+            conditions:
+            - '{{ wait.trigger is none and settled }}'
+            sequence:
+            - if:
+              - '{{ is_state(''binary_sensor.sensor_front_door_vibration_sensor'',
+                ''on'') }}'
+              then:
+              - alias: Still vibrating non-stop - measure it
+                variables:
+                  longest: "{{ [longest, now().timestamp()\n    - as_timestamp(states.binary_sensor.sensor_front_door_vibration_sensor.last_changed)]
+                    | max }}"
+              else:
+              - stop: Quiet for 20 s, the burst is over
+          - alias: Another hit
+            conditions:
+            - '{{ wait.trigger is not none and wait.trigger.id == ''hit'' }}'
+            sequence:
+            - variables:
+                hits: '{{ hits + 1 }}'
+          - alias: A hit ended - keep the longest
+            conditions:
+            - '{{ wait.trigger is not none and wait.trigger.id == ''quiet'' }}'
+            sequence:
+            - variables:
+                longest: "{{ [longest, (wait.trigger.to_state.last_changed\n    -
+                  wait.trigger.from_state.last_changed).total_seconds()] | max }}"
+  - alias: Hammering - high-priority alert, then a 5-minute cooldown
+    if:
+    - '{{ hammering }}'
+    then:
+    - alias: Snapshot the front door camera
+      action: camera.snapshot
+      target:
+        entity_id: camera.front_door_camera
+      data:
+        filename: /media/front_door_hammering.png
+      continue_on_error: true
+    - alias: Notify Maxi on the security alerts channel
+      action: notify.maxi_notification_group
+      continue_on_error: true
+      data:
+        title: Someone is hammering on the front door
+        message: '{{ hits }} hits{{ '', vibrating non-stop for '' ~ (longest | round(0)
+          | int) ~ '' s'' if longest >= long_secs else '''' }} at {{ now().strftime(''%H:%M'')
+          }}. {{ ''Someone is at the door.'' if seen else ''The camera sees nobody
+          at the door.'' }}'
+        data:
+          ttl: 0
+          priority: high
+          channel: security_alerts_notifications
+          tag: front_door_hammering
+          image: /media/local/front_door_hammering.png
+          actions:
+          - action: blow_front_horn
+            title: Blow the front horn?
+          - action: URI
+            title: Open Camera
+            uri: /security-cameras/front_door_camera
+    - alias: Cooldown
+      delay:
+        minutes: 5
+  mode: single
+  max_exceeded: silent
+- id: '1795567773303'
+  alias: Turn on front camera sirens when the Front door horn turns on for 7 seconds
+  description: ''
+  triggers:
+  - trigger: switch.turned_on
+    target:
+      entity_id: switch.plug_front_door_horn
+    options:
+      behavior: each
+      for:
+        hours: 0
+        minutes: 0
+        seconds: 7
+  conditions:
+  - condition: switch.is_on
+    target:
+      entity_id: switch.plug_front_door_horn
+    options:
+      behavior: any
+      for: 00:00:00
+  actions:
+  - action: siren.turn_on
+    metadata: {}
+    target:
+      entity_id:
+      - siren.front_doorbell_camera_siren
+      - siren.front_window_camera_siren
+    data:
+      volume_level: 1
+  mode: single
+- id: '1795567820172'
+  alias: Turn off front camera sirens when front door horn goes off
+  description: ''
+  triggers:
+  - trigger: switch.turned_off
+    target:
+      entity_id: switch.plug_front_door_horn
+    options:
+      behavior: each
+      for:
+        hours: 0
+        minutes: 0
+        seconds: 1
+  conditions:
+  - condition: switch.is_off
+    target:
+      entity_id: switch.plug_front_door_horn
+    options:
+      behavior: any
+      for: 00:00:00
+  actions:
+  - action: siren.turn_off
+    metadata: {}
+    target:
+      entity_id:
+      - siren.front_doorbell_camera_siren
+      - siren.front_window_camera_siren
+  mode: single
