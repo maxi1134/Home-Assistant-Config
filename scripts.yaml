@@ -6675,23 +6675,29 @@ assist_broadcast:
       message: '{{ message }}'
     continue_on_error: true
 jellyfin_play_random_episode_on_a_tv:
-  alias: 'Jellyfin: Play random episodes on a TV'
-  description: 'Casts a random episode of a Jellyfin TV show to a Google Cast TV and,
-    when it plays to the end, another one, until something else stops it. The kitchen
-    Nest Hub''s TV-show buttons call it, and so does the LLM TV script for a show.
-    The other 275 buttons (tablets and phone) call jellyfin_cast.play_item with shuffle
-    since 2026-11-10: a 200-episode queue in the Jellyfin receiver, so Next and Previous
-    move through it; the 1st-gen hub can''t play what that receiver asks for. The
-    buttons started a shuffled Plex show until 2026-11-04, then this script. Finds
-    the series by its exact Jellyfin name (series_id pins a name two series share)
-    and picks a random episode that has a file; script.jellyfin_play_item_on_a_tv
+  alias: 'Jellyfin: Play episodes on a TV (random or in order)'
+  description: 'Casts an episode of a Jellyfin TV show to a Google Cast TV and, when
+    it plays to the end, another one, until something else stops it: a random episode
+    each time, or with in_order the first episode and then the next ones in order.
+    The kitchen Nest Hub''s TV-show buttons call it (tap: random; long press since
+    2026-12-01: in order), and so does the LLM TV script for a show (random). The
+    other buttons (tablets and phone) call jellyfin_cast.play_item since 2026-11-10:
+    a 200-episode queue in the Jellyfin receiver, shuffled on a tap or from the first
+    episode on a long press, so Next and Previous move through it; the 1st-gen hub
+    can''t play what that receiver asks for. The buttons started a shuffled Plex show
+    until 2026-11-04, then this script. Finds the series by its exact Jellyfin name
+    (series_id pins a name two series share). Random: an episode that has a file.
+    In order: rest_command.jellyfin_series_episodes lists the episodes the way Jellyfin
+    shows them (season folder by season folder; its specials come first, here they
+    go last), and this takes the first one, or the one after after_item_id. script.jellyfin_play_item_on_a_tv
     casts it (English audio, through the official Jellyfin receiver since 2026-11-09,
     or the Default Media Receiver on a Nest Hub or when the receiver fails). Auto-continue
     (keep_playing, on by default): after the cast it starts script.jellyfin_continue_random_episodes
     in the background with the episode id and, when the stream URL carries one, its
     PlaySessionId; that script runs this one again when the episode played to the
-    end. Answers with what it cast; when something fails it posts a notification and
-    answers with error.'
+    end (in order: with after_item_id, so the next episode comes; after the last one
+    the chain stops quietly). Answers with what it cast; when something fails it posts
+    a notification and answers with error.'
   mode: parallel
   max: 10
   icon: mdi:television-play
@@ -6726,11 +6732,27 @@ jellyfin_play_random_episode_on_a_tv:
       default: true
       selector:
         boolean: {}
+    in_order:
+      name: In order
+      description: Play the show from its first episode, then the next ones in order
+        (Jellyfin's order, specials last), instead of random episodes.
+      default: false
+      selector:
+        boolean: {}
+    after_item_id:
+      name: After episode
+      description: 'With in order: play the episode after this one instead of the
+        first (the auto-continue watcher passes the one that just ended).'
+      selector:
+        text: {}
   sequence:
   - alias: Fill in the optional fields
     variables:
       series_id: '{{ series_id | default('''') | string | trim }}'
       keep_playing: '{{ keep_playing | default(true) | bool }}'
+      in_order: '{{ in_order | default(false) | bool }}'
+      after_item_id: '{{ after_item_id | default('''', true) | string | replace(''-'',
+        '''') | lower | trim }}'
   - alias: Look up the series by name
     action: rest_command.jellyfin_find_series
     data:
@@ -6765,17 +6787,61 @@ jellyfin_play_random_episode_on_a_tv:
     - alias: 'Stop: show not found'
       stop: Show not found in Jellyfin
       response_variable: result
-  - alias: Pick a random episode that has a file
-    action: rest_command.jellyfin_random_episode
-    data:
-      series_id: '{{ series_id }}'
-    response_variable: drawn
-    continue_on_error: true
-  - alias: Read the random episode
-    variables:
-      episode_id: "{{ (drawn.content.Items | first).Id\n   if drawn is defined and
-        drawn.status == 200 and drawn.content is mapping\n      and drawn.content.Items
-        | default([], true) | count > 0\n   else '' }}"
+  - alias: 'Pick the episode: the first one or the next one in order, or a random
+      one that has a file'
+    if:
+    - alias: In order
+      condition: template
+      value_template: '{{ in_order }}'
+    then:
+    - alias: List the show's episodes in Jellyfin's order
+      action: rest_command.jellyfin_series_episodes
+      data:
+        series_id: '{{ series_id }}'
+      response_variable: listed
+      continue_on_error: true
+    - alias: Read the first episode, or the one after after_item_id (specials last)
+      variables:
+        episode_id: "{%- set items = listed.content.Items\n      if listed is defined
+          and listed.status == 200 and listed.content is mapping\n         and listed.content.Items
+          is defined\n      else [] -%}\n{%- set ids = (items | rejectattr('ParentIndexNumber',
+          'eq', 0) | list\n              + items | selectattr('ParentIndexNumber',
+          'eq', 0) | list)\n              | map(attribute='Id') | map('lower') | map('replace',
+          '-', '') | list -%}\n{%- if after_item_id == '' -%}\n  {{ ids | first |
+          default('') }}\n{%- else -%}\n  {%- set ns = namespace(next='', hit=false)
+          -%}\n  {%- for id in ids -%}\n    {%- if ns.hit and ns.next == '' -%}{%-
+          set ns.next = id -%}{%- endif -%}\n    {%- if id == after_item_id -%}{%-
+          set ns.hit = true -%}{%- endif -%}\n  {%- endfor -%}\n  {{ ns.next }}\n{%-
+          endif -%}"
+        episodes_listed: '{{ (listed.content.Items | count) if listed is defined and
+          listed.status == 200 and listed.content is mapping and listed.content.Items
+          is defined else 0 }}'
+    else:
+    - alias: Pick a random episode that has a file
+      action: rest_command.jellyfin_random_episode
+      data:
+        series_id: '{{ series_id }}'
+      response_variable: drawn
+      continue_on_error: true
+    - alias: Read the random episode
+      variables:
+        episode_id: "{{ (drawn.content.Items | first).Id\n   if drawn is defined and
+          drawn.status == 200 and drawn.content is mapping\n      and drawn.content.Items
+          | default([], true) | count > 0\n   else '' }}"
+  - alias: Stop quietly after the show's last episode (in order)
+    if:
+    - alias: In order, after an episode, and nothing after it
+      condition: template
+      value_template: '{{ in_order and after_item_id != '''' and episode_id == ''''
+        and episodes_listed | int(0) > 0 }}'
+    then:
+    - alias: Say why
+      variables:
+        result:
+          error: '"{{ show }}" has no episode after the one that just played.'
+    - alias: 'Stop: the show is over'
+      stop: No next episode
+      response_variable: result
   - alias: Stop when no episode came back
     if:
     - alias: No episode
@@ -6820,11 +6886,13 @@ jellyfin_play_random_episode_on_a_tv:
           series_id: '{{ series_id }}'
           cast_item_id: '{{ cast.item_id }}'
           play_session: '{{ cast.play_session | default('''') }}'
+          in_order: '{{ in_order }}'
   - alias: Answer with what was cast (or why not)
     variables:
-      result: "{{ dict(cast, keep_playing=keep_playing and cast.item_id | default('')
-        != '' and cast.error is not defined)\n   if cast is mapping and cast else
-        {'error': 'script.jellyfin_play_item_on_a_tv did not answer.'} }}"
+      result: "{{ dict(cast, in_order=in_order, keep_playing=keep_playing and cast.item_id
+        | default('') != '' and cast.error is not defined)\n   if cast is mapping
+        and cast else {'error': 'script.jellyfin_play_item_on_a_tv did not answer.'}
+        }}"
   - alias: Done
     stop: Episode cast
     response_variable: result
@@ -6833,19 +6901,21 @@ jellyfin_continue_random_episodes:
   description: 'Auto-continue for the Jellyfin TV scripts, which start it in the background
     after each cast (so a button press returns right away). After an episode from
     script.jellyfin_play_random_episode_on_a_tv it starts another random episode of
-    the same show; after a visual from script.jellyfin_play_visual_on_a_tv (visual:
+    the same show, or with in_order the next one (it passes the episode that ended
+    as after_item_id); after a visual from script.jellyfin_play_visual_on_a_tv (visual:
     true) it runs that script again: the same visual (item_id given) or another random
     one from the same playlist. Waits until that stream leaves the TV (12 h at most
     for an episode, 25 h for a visual, some are 12 hours long). It recognises the
     stream by its Jellyfin PlaySessionId in the cast''s media_content_id, or, when
     there is none (the official Jellyfin receiver playing a file as it is, since 2026-11-09),
     by the item id in the URL (cast_item_id). Next on the universal TV (script.universal_tv_skip
-    fires jellyfin_tv_skip) continues right away, with a random visual even when one
-    visual was looping. Otherwise only when the TV went idle at the end of it (playing
-    or buffering just before, at least 30 s after the start, within the last minute
-    or 10% of it) does it continue. Stop, another button or Jellyfin cast to that
-    TV (event jellyfin_tv_cast), other media or the TV turning off end the chain;
-    so does an HA restart or a save of this script, which kill the wait.'
+    fires jellyfin_tv_skip) continues right away (the next episode in order, a random
+    one, or a random visual even when one visual was looping). Otherwise only when
+    the TV went idle at the end of it (playing or buffering just before, at least
+    30 s after the start, within the last minute or 10% of it) does it continue. Stop,
+    another button or Jellyfin cast to that TV (event jellyfin_tv_cast), other media
+    or the TV turning off end the chain; so does an HA restart or a save of this script,
+    which kill the wait.'
   mode: parallel
   max: 20
   icon: mdi:playlist-play
@@ -6905,6 +6975,13 @@ jellyfin_continue_random_episodes:
       description: The visual's display title, passed back.
       selector:
         text: {}
+    in_order:
+      name: In order
+      description: 'The episodes play in order: the play script gets the episode that
+        ended (after_item_id) and casts the next one.'
+      default: false
+      selector:
+        boolean: {}
   sequence:
   - alias: A visual or an episode?
     variables:
@@ -6998,7 +7075,8 @@ jellyfin_continue_random_episodes:
               }}'
             loop: true
       else:
-      - alias: Start the play script again in the background
+      - alias: 'Start the play script again in the background (in order: the episode
+          after this one)'
         action: script.turn_on
         target:
           entity_id: script.jellyfin_play_random_episode_on_a_tv
@@ -7008,6 +7086,9 @@ jellyfin_continue_random_episodes:
             player: '{{ player }}'
             series_id: '{{ series_id }}'
             keep_playing: true
+            in_order: '{{ in_order | default(false) | bool }}'
+            after_item_id: '{{ cast_item_id | default('''', true) if in_order | default(false)
+              | bool else '''' }}'
 jellyfin_play_item_on_a_tv:
   alias: 'Jellyfin: Play a movie, episode or video on a TV'
   description: 'Casts one Jellyfin movie, episode or video to a Google Cast TV and
@@ -9467,10 +9548,11 @@ tablet_play_rotating_show:
   alias: 'Tablets: play the show on a rotating cover'
   description: Called by the rotating show covers (rows 2+ of the TV-show grids) on
     the tablets. Plays the show that sensor.tablet_show_slot_NN holds on the given
-    TV as a shuffled queue, like the fixed covers. A tap within 3 s of a rotation
-    plays the show that was there before, which the tablet may still have been showing.
-    A 1st-gen Nest Hub gets one random episode instead (it can't play the Jellyfin
-    receiver's streams).
+    TV as a shuffled queue, like the fixed covers; with in_order (a long press, since
+    2026-12-01) from its first episode, then the next ones in order. A tap within
+    3 s of a rotation plays the show that was there before, which the tablet may still
+    have been showing. A 1st-gen Nest Hub gets one episode at a time instead, random
+    or in order (it can't play the Jellyfin receiver's streams).
   icon: mdi:television-play
   mode: parallel
   max: 10
@@ -9491,8 +9573,16 @@ tablet_play_rotating_show:
       selector:
         entity:
           domain: media_player
+    in_order:
+      name: In order
+      description: From the show's first episode, then the next ones in order, instead
+        of shuffled.
+      default: false
+      selector:
+        boolean: {}
   sequence:
   - variables:
+      in_order: '{{ in_order | default(false) | bool }}'
       slot_entity: sensor.tablet_show_slot_{{ '%02d' | format(slot | int(0)) }}
       rotated: '{{ state_attr(slot_entity, ''rotated'') or '''' }}'
       just_rotated: "{{ rotated != '' and as_datetime(rotated) is not none\n   and
@@ -9514,13 +9604,15 @@ tablet_play_rotating_show:
         show: '{{ show }}'
         series_id: '{{ series_id }}'
         player: '{{ player }}'
+        in_order: '{{ in_order }}'
     else:
     - action: jellyfin_cast.play_item
       data:
         entity_id: '{{ player }}'
         item_id: '{{ series_id }}'
         item_type: Series
-        shuffle: true
+        shuffle: '{{ not in_order }}'
+        episode: '{{ ''first'' if in_order else ''next_up'' }}'
 set_one_light_to_an_hs_color:
   alias: Set one light to an HS color
   description: Sets one light to the given [hue, saturation], leaving brightness alone.
@@ -9654,3 +9746,82 @@ set_one_light_to_a_brightness:
       brightness: '{{ brightness | int }}'
       transition: '{{ transition_speed | default(1) }}'
     continue_on_error: true
+jellyfin_play_random_movie_on_a_tv:
+  alias: 'Jellyfin: Play a random movie on a TV'
+  description: Casts a random movie from the Jellyfin Movies library to a Google Cast
+    TV. The Movies tile at the end of the TV-show grids calls it (tablets, the kitchen
+    Nest Hub and the phone, since 2026-12-01; the tile used to open a media page that
+    no longer exists). rest_command.jellyfin_random_movies draws 20 random entries,
+    because the library also holds its 598 box-set collections (no file) and extras
+    or shorts the scanner took for movies; this keeps the first one with a year that
+    runs an hour or more. script.jellyfin_play_item_on_a_tv casts it (English audio,
+    the official Jellyfin receiver, or the Default Media Receiver at 720p on the Nest
+    Hub), so the movie lights and the end of any episode chain on that TV work as
+    for any Jellyfin cast. One movie, no auto-continue. Answers with what it cast;
+    when nothing qualifies or the cast fails, it posts a notification and answers
+    with error.
+  mode: parallel
+  max: 10
+  icon: mdi:movie-open-play
+  fields:
+    player:
+      name: TV
+      description: Google Cast media player of the TV (the raw cast entity, not the
+        universal).
+      required: true
+      example: media_player.workshop_chromecast
+      selector:
+        entity:
+          filter:
+          - domain: media_player
+            integration: cast
+  sequence:
+  - alias: Draw 20 random entries from the Movies library
+    action: rest_command.jellyfin_random_movies
+    data:
+      parent_id: f137a2dd21bbc1b99aa5c0f6bf02a805
+    response_variable: drawn
+    continue_on_error: true
+  - alias: Keep the first real movie (a year, an hour or more)
+    variables:
+      movie: "{%- set items = drawn.content.Items\n      if drawn is defined and drawn.status
+        == 200 and drawn.content is mapping\n         and drawn.content.Items is defined\n
+        \     else [] -%}\n{%- set ns = namespace(movie={}) -%}\n{%- for item in items\n
+        \     if not ns.movie and item.ProductionYear | default(0, true) | int(0)
+        > 0\n         and item.RunTimeTicks | default(0, true) | int(0) >= 36000000000
+        -%}\n  {%- set ns.movie = {'id': item.Id, 'name': item.Name, 'year': item.ProductionYear}
+        -%}\n{%- endfor -%}\n{{ ns.movie }}"
+  - alias: Stop when none came back
+    if:
+    - alias: No movie
+      condition: template
+      value_template: '{{ movie is not mapping or movie.id is not defined }}'
+    then:
+    - alias: Say why
+      variables:
+        result:
+          error: '{{ ''Jellyfin did not answer the random movie request.'' if drawn
+            is not defined or drawn.status != 200 else ''Jellyfin returned no playable
+            movie in 20 random picks.'' }}'
+    - alias: 'Notify: no movie'
+      action: persistent_notification.create
+      data:
+        notification_id: jellyfin_tv_shortcut
+        title: Jellyfin TV shortcut
+        message: '{{ result.error }} The TV was {{ player }}.'
+    - alias: 'Stop: no movie'
+      stop: No movie
+      response_variable: result
+  - alias: Cast the movie (script.jellyfin_play_item_on_a_tv)
+    action: script.jellyfin_play_item_on_a_tv
+    data:
+      item_id: '{{ movie.id }}'
+      player: '{{ player }}'
+    response_variable: cast
+  - alias: Answer with what was cast (or why not)
+    variables:
+      result: '{{ cast if cast is mapping and cast else {''error'': ''script.jellyfin_play_item_on_a_tv
+        did not answer.''} }}'
+  - alias: Done
+    stop: Movie cast
+    response_variable: result
