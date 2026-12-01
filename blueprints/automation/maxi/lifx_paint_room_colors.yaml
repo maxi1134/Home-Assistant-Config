@@ -155,8 +155,11 @@ actions:
   - rgbw
   - rgbww
 - variables:
-    brightness: '{{ [((state_attr(light_group, ''brightness'') | int(255)) / 255)
-      | round(3), 0.004] | max }}'
+    brightness: "{%- set levels = expand(light_group) | selectattr('state', 'eq',
+      'on')\n     | rejectattr('entity_id', 'in', painted_lights)\n     | map(attribute='attributes.brightness')
+      | select('number') | list -%}\n{%- set b = levels | median if levels\n            else
+      state_attr(light_group, 'brightness') | int(255) -%}\n{{ [(b / 255) | round(3),
+      0.004] | max }}"
     palette: "{%- set ns = namespace(all=[], ranked=[], sectors=[], palette=[]) -%}
       {%- for s in expand(light_group) | selectattr('state', 'eq', 'on')\n      |
       rejectattr('entity_id', 'in', painted_lights if ignore_painted_colours else
