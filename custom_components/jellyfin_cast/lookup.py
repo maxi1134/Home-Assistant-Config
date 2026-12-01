@@ -16,7 +16,7 @@ import aiohttp
 from .receiver import plain_id
 
 SEARCH_TYPES = ("Movie", "Series", "Episode", "Video")
-EPISODE_CHOICES = ("next_up", "random")
+EPISODE_CHOICES = ("next_up", "random", "first")
 # Among exact matches, a movie or a show wins over a video, and those over an episode
 # (episode titles such as "Pilot" are everywhere). Otherwise the server's order stands.
 TYPE_RANK = {"Movie": 0, "Series": 0, "Video": 1, "Episode": 2}
@@ -27,6 +27,9 @@ FIELDS = "ProductionYear,SeriesName,ParentIndexNumber,IndexNumber"
 # they have all been queued. 200 is about 70 hours of 22-minute episodes, so it plays until
 # something stops it, and keeps the cast message well under its 64 kB limit.
 SHUFFLE_QUEUE = 200
+# A show played from its first episode is one queue too, in order, as long as a shuffled one:
+# a longer show stops after its 200th episode.
+IN_ORDER_QUEUE = SHUFFLE_QUEUE
 
 
 class ItemNotFound(Exception):
@@ -93,12 +96,13 @@ class JellyfinLookup:
 
     async def find(self, name: str, item_type: str | None = None, episode: str = "next_up",
                    library: str | None = None, shuffle: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """What to play for a name (a queue of one item, or a shuffled show), and how it was found.
+        """What to play for a name (a queue of one item, or of a show's episodes), and how it was found.
 
         item_type limits the search (Movie, Series, Episode or Video), library to one of the
         user's libraries, by name. A show gives one of its episodes: Next Up for the token's
-        user (the first episode once it was all watched), a random one, or with shuffle all
-        of them in random order. Raises ItemNotFound, or aiohttp errors.
+        user (the first episode once it was all watched) or a random one; or all of them,
+        from the first one in order (episode "first") or with shuffle in random order.
+        Raises ItemNotFound, or aiohttp errors.
         """
         wanted = compact(name)
         if not wanted:
@@ -142,12 +146,14 @@ class JellyfinLookup:
 
         return await self.playable(chosen, how, episode, shuffle)
 
-    async def by_id(self, item_id: str, shuffle: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """What to play for an item id; only needed to shuffle a show given by its id."""
+    async def by_id(self, item_id: str, episode: str = "next_up",
+                    shuffle: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """What to play for an item id; only needed when a show given by its id plays its
+        episodes shuffled, from the first one, or a random one."""
         items = await self._items(ids=plain_id(item_id))
         if not items:
             raise ItemNotFound(f"No item with id {item_id!r}", [])
-        return await self.playable(items[0], {}, "next_up", shuffle)
+        return await self.playable(items[0], {}, episode, shuffle)
 
     async def describe_id(self, item_id: str) -> dict[str, Any]:
         """describe() of an item by its id, or {} when the server doesn't know it."""
@@ -156,16 +162,33 @@ class JellyfinLookup:
 
     async def playable(self, chosen: dict[str, Any], how: dict[str, Any], episode: str,
                        shuffle: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """A show becomes one episode, or with shuffle a queue of them; anything else plays as is."""
+        """A show becomes one episode, or a queue of them (shuffled, or in order from the first
+        one); anything else plays as is."""
         if chosen.get("Type") != "Series":
             return [chosen], how
         how["series_id"] = plain_id(chosen["Id"])
-        if shuffle:
-            queue = await self.shuffled(chosen)
-            how |= {"episode_choice": "shuffle", "queue_length": len(queue)}
+        if shuffle or episode == "first":
+            queue = await (self.shuffled(chosen) if shuffle else self.in_order(chosen))
+            how |= {"episode_choice": "shuffle" if shuffle else "first", "queue_length": len(queue)}
             return queue, how
         how["episode_choice"] = episode
         return [await self.episode_of(chosen, episode)], how
+
+    async def in_order(self, series: dict[str, Any]) -> list[dict[str, Any]]:
+        """Every episode of a show that has a file, from the first one on (IN_ORDER_QUEUE).
+
+        In the order Jellyfin lists them on the show's page (/Shows/{id}/Episodes): season by
+        season, each season folder on its own, so bonus folders that Jellyfin numbers like
+        episodes (Kaamelott's pilots in "Livre I/Bonus") don't land between S01E01 and S01E02
+        the way a sort by season and episode number puts them. Jellyfin lists the specials
+        (season 0) first; they go after the last season here, like Next Up starting over.
+        """
+        found = await self._get(f"/Shows/{series['Id']}/Episodes", isMissing="false", fields=FIELDS)
+        episodes = found.get("Items") or []
+        if not episodes:
+            raise ItemNotFound(f"{series.get('Name')!r} has no episode to play", [])
+        episodes.sort(key=lambda item: item.get("ParentIndexNumber") == 0)  # stable
+        return episodes[:IN_ORDER_QUEUE]
 
     async def shuffled(self, series: dict[str, Any]) -> list[dict[str, Any]]:
         """Every episode of a show that has a file, in random order, again and again (SHUFFLE_QUEUE)."""
