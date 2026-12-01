@@ -173,6 +173,20 @@ jellyfin_random_video:
   headers:
     authorization: !secret jellyfin_authorization
 
+# Rotating show covers on the tablets (Maxi 2026-11-28): every 5 minutes the trigger template
+# "Tablet show slot 01-20" (includes/template.yaml) asks for 32 random series of the TV Shows
+# library with their images and RecursiveItemCount (episodes with a file), so series with no
+# episode file can be skipped. Jellyfin fills RecursiveItemCount only along with user data, so
+# EnableUserData must stay on (the default). User = homeassistant (205cdf26...), the user
+# jellyfin_cast plays as.
+jellyfin_random_series:
+  url: >-
+    http://192.168.0.20:8096/Items?UserId=205cdf268155426282beca31d198ac2d&ParentId=767bffe4f11c93ef34b805451a696a4e&IncludeItemTypes=Series&Recursive=true&SortBy=Random&Limit={{ limit | default(32) | int }}&Fields=RecursiveItemCount&EnableImageTypes=Primary,Logo,Backdrop&ImageTypeLimit=1
+  method: GET
+  timeout: 15
+  headers:
+    authorization: !secret jellyfin_authorization
+
 # PlaybackInfo with a device profile that every Google Cast receiver plays: no direct play;
 # HLS with MPEG-TS segments, H.264 (8-bit, level <= 4.1, <= 1080p, SDR) and stereo AAC at up
 # to 12 Mbps. Jellyfin remuxes what already fits and transcodes the rest on the GPU (NVENC).
