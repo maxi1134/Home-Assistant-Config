@@ -2681,13 +2681,32 @@ set_whole_house_to_a_normal_ambiance:
       target:
         entity_id: switch.group_all_uv_lamps
       continue_on_error: true
-    - alias: Reload all tablet interfaces
-      action: button.press
-      metadata: {}
-      target:
-        entity_id: button.load_all_tablets_interface
-      data: {}
-      continue_on_error: true
+    - alias: Send the tablets home, then reload them with a clean cache
+      sequence:
+      - alias: Send every tablet in the reload group to its home view (the Fully ones
+          clear their cache first)
+        action: button.press
+        metadata: {}
+        data: {}
+        target:
+          entity_id: '{% set m = state_attr(''button.load_all_tablets_interface'',
+            ''entity_id'') or [] %}{{ (m | select(''search'', ''_clear_cache$'') |
+            map(''regex_replace'', ''_clear_cache$'', ''_go_to_dashboard'') | list)
+            + (m | select(''search'', ''_clear_browser_cache$'') | list) }}'
+        continue_on_error: true
+      - alias: Wait 5 s so the home pages are loading before the cache is cleared
+        delay:
+          hours: 0
+          minutes: 0
+          seconds: 5
+          milliseconds: 0
+      - alias: Reload all tablet interfaces with a clean cache
+        action: button.press
+        metadata: {}
+        target:
+          entity_id: button.load_all_tablets_interface
+        data: {}
+        continue_on_error: true
     continue_on_error: true
   - alias: Stop and report ambiance normalized
     stop: Ambiance Normalized
@@ -2696,9 +2715,10 @@ set_whole_house_to_a_normal_ambiance:
   alias: Set whole house to a normal ambiance
   description: 'Returns the house to normal: sets all inside lights to 4282 K at full
     brightness over 5 seconds and stops their effects, switches the home speakers
-    to All favorited tracks if they are playing, turns off the UV lamps and reloads
-    all tablet interfaces. An LLM can use it when the user needs a normal house ambiance
-    or a workspace, or whenever the house needs to be set back to normal.'
+    to All favorited tracks if they are playing, turns off the UV lamps and sends
+    every tablet to its home view, then reloads it with a clean cache. An LLM can
+    use it when the user needs a normal house ambiance or a workspace, or whenever
+    the house needs to be set back to normal.'
 find_phone:
   sequence:
   - alias: Set Maxi's phone ring volume to level 100
@@ -8609,7 +8629,8 @@ origami_media_open:
         option: '{{ tv }}'
 origami_toggle_mute:
   alias: Toggle mute
-  description: Mutes a speaker or a TV, or unmutes it if it is muted (mute keys of the maxi_mobile volume pop-ups).
+  description: Mutes a speaker or a TV, or unmutes it if it is muted (mute keys of
+    the maxi_mobile volume pop-ups).
   mode: queued
   icon: mdi:volume-mute
   fields:
@@ -8624,10 +8645,12 @@ origami_toggle_mute:
     target:
       entity_id: '{{ player }}'
     data:
-      is_volume_muted: '{{ not (state_attr(player, ''is_volume_muted'') | default(false, true)) }}'
+      is_volume_muted: '{{ not (state_attr(player, ''is_volume_muted'') | default(false,
+        true)) }}'
 origami_volume_edit_toggle:
   alias: Toggle a volume pop-up edit list
-  description: Opens one join/leave list of the maxi_mobile volume pop-up (a group's leader or new) and closes the others, or closes it if it is open.
+  description: Opens one join/leave list of the maxi_mobile volume pop-up (a group's
+    leader or new) and closes the others, or closes it if it is open.
   mode: queued
   icon: mdi:link-variant
   fields:
@@ -8641,4 +8664,993 @@ origami_volume_edit_toggle:
     target:
       entity_id: input_select.origami_volume_edit
     data:
-      option: "{{ 'none' if is_state('input_select.origami_volume_edit', section) else section }}"
+      option: '{{ ''none'' if is_state(''input_select.origami_volume_edit'', section)
+        else section }}'
+send_message_to_myriam:
+  alias: Send a message to Myriam
+  description: 'Sends Myriam a message from Maxi: a notification on her phone titled
+    "Message from Maxi". Use it when Maxi asks to message, text, tell or send something
+    to Myriam (speech-to-text may write Miriam or Mariam), in English or French. If
+    he did not say what to send, ask him first. Returns status sent, or an error to
+    tell him.'
+  icon: mdi:message-text-outline
+  mode: queued
+  max: 10
+  fields:
+    message:
+      name: Message
+      description: 'What Myriam should read: Maxi''s own words in the language he
+        spoke, written as him talking to her ("I", "you"), without the request itself.
+        "Tell Myriam that I''ll be late" gives "I''ll be late"; "dis à Myriam que
+        le souper est prêt" gives "Le souper est prêt".'
+      required: true
+      example: I'll be home in 20 minutes
+      selector:
+        text:
+          multiline: true
+  sequence:
+  - alias: Clean up the message
+    variables:
+      text: '{{ message | default('''', true) | string | trim }}'
+  - alias: Stop if there is nothing to send
+    if:
+    - alias: The message is empty
+      condition: template
+      value_template: '{{ text == '''' }}'
+    then:
+    - alias: Tell the caller nothing was sent
+      variables:
+        result:
+          status: error
+          error: The message was empty, so nothing was sent. Ask Maxi what to tell
+            Myriam.
+    - stop: Empty message
+      response_variable: result
+  - alias: Note which voice assistant took the request
+    note: While the LLM runs this tool, the satellite Maxi spoke to is still processing
+      (or already responding); 'app' when none is (Assist in the app, a dashboard).
+      It rides in the notification tag so "Speak Myriam's reply to Maxi's message"
+      can answer there.
+    variables:
+      origin: '{{ states.assist_satellite | selectattr(''state'', ''in'', [''processing'',
+        ''responding'']) | sort(attribute=''last_changed'', reverse=true) | map(attribute=''entity_id'')
+        | first | default(''app'', true) }}'
+  - alias: Send the message to Myriam's phone
+    note: 'notify.myriam_notification_group (includes/notify.yaml) holds her current
+      phone, the S26 since 2026-11-13, so a phone change is a one-line fix there.
+      No ttl: 0, so a message sent while her phone is offline arrives when it reconnects
+      instead of being dropped. The "Messages from Maxi" channel lets her pick its
+      sound on the phone. icon_url = Maxi''s photo as the sender picture, from /media
+      (outside the public config repo; the app sends its login for relative URLs,
+      anonymous fetches get 401). Not data.image: the big-picture style cuts the message
+      to one line. Its Reply field answers through the automation "Speak Myriam''s
+      reply to Maxi''s message"; the unique tag keeps each message separate and tells
+      that automation where Maxi asked.'
+    action: notify.myriam_notification_group
+    data:
+      title: Message from Maxi
+      message: '{{ text }}'
+      data:
+        priority: high
+        channel: Messages from Maxi
+        importance: high
+        notification_icon: mdi:message-text
+        icon_url: /media/local/maxi_avatar.png
+        tag: maxi_message:{{ origin }}:{{ (now().timestamp() * 1000) | int }}
+        actions:
+        - action: REPLY
+          title: Reply
+  - alias: Tell the caller it was sent
+    variables:
+      result:
+        status: sent
+        to: Myriam's phone
+        message: '{{ text }}'
+  - stop: Message sent
+    response_variable: result
+show_cameras_on_one_tv:
+  alias: Show cameras on one TV (helper)
+  description: 'Helper for script.show_cameras_on_tvs, started once per TV with script.turn_on
+    so the voice answer doesn''t wait. Fires camera_tv_session_start for the room
+    (which ends an earlier run''s timer on that TV), loads the camera page through
+    DashCast (turning the cast off first when it already shows DashCast, since DashCast
+    won''t load over itself), wakes the TV through its universal when its own power
+    entity still reads off after 10 s (hotbox Roku, workshop LG), then waits. After
+    ''minutes'' (0 = never) it turns the display off if the cast still shows DashCast:
+    the whole TV when it was off before, otherwise just the cast app. A new camera
+    request on the same TV, a stop request (camera_tv_session_stop) or the cast leaving
+    DashCast ends the wait without turning anything off.'
+  mode: parallel
+  max: 20
+  icon: mdi:cctv
+  fields:
+    room:
+      name: Room
+      description: Room key (salon, kitchen, bedroom, hotbox, patio, workshop).
+      required: true
+      selector:
+        text: {}
+    cast:
+      name: Cast
+      description: Google Cast media player of the TV.
+      required: true
+      selector:
+        entity:
+          filter:
+          - domain: media_player
+            integration: cast
+    universal:
+      name: Universal
+      description: The room's universal TV player.
+      required: true
+      selector:
+        entity:
+          filter:
+          - domain: media_player
+    power:
+      name: TV power entity
+      description: The TV's own media player when the cast can't wake it alone (empty
+        for none).
+      selector:
+        text: {}
+    url:
+      name: URL
+      description: Page to load through DashCast.
+      required: true
+      selector:
+        text: {}
+    minutes:
+      name: Minutes
+      description: Turn the display off after this long (0 = never).
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 240
+          mode: box
+    was_off:
+      name: TV was off
+      description: Turn the whole TV off at the end instead of only the cast app.
+      default: true
+      selector:
+        boolean: {}
+  sequence:
+  - alias: Tell an earlier run on this TV to let go
+    event: camera_tv_session_start
+    event_data:
+      room: '{{ room }}'
+  - alias: 'DashCast already up: close it first (it won''t load over itself)'
+    if:
+    - condition: template
+      value_template: '{{ (state_attr(cast, ''app_name'') or '''') | lower == ''dashcast''
+        }}'
+    then:
+    - action: media_player.turn_off
+      target:
+        entity_id: '{{ cast }}'
+      continue_on_error: true
+    - alias: Wait until DashCast is closed (5 s max)
+      wait_template: '{{ (state_attr(cast, ''app_name'') or '''') | lower != ''dashcast''
+        }}'
+      timeout:
+        seconds: 5
+      continue_on_timeout: true
+  - alias: Load the camera page through DashCast
+    action: dash_cast.load_url
+    data:
+      entity_id: '{{ cast }}'
+      url: '{{ url }}'
+      force: true
+      reload_seconds: 0
+    continue_on_error: true
+  - alias: Wake the TV itself if the cast didn't (hotbox Roku, workshop LG)
+    if:
+    - condition: template
+      value_template: '{{ power | default('''', true) | length > 0 }}'
+    then:
+    - delay:
+        seconds: 10
+    - if:
+      - alias: The TV still reads off
+        condition: template
+        value_template: '{{ states(power) in [''off'', ''standby'', ''unavailable'']
+          }}'
+      then:
+      - alias: Power on through the universal (wakes and selects the cast input)
+        action: media_player.turn_on
+        target:
+          entity_id: '{{ universal }}'
+        continue_on_error: true
+  - alias: Auto-off timer
+    if:
+    - condition: template
+      value_template: '{{ minutes | int(0) > 0 }}'
+    then:
+    - alias: Wait for the timer, a newer request or stop on this TV, or the cast leaving
+        DashCast
+      wait_for_trigger:
+      - trigger: event
+        event_type: camera_tv_session_start
+        event_data:
+          room: '{{ room }}'
+      - trigger: event
+        event_type: camera_tv_session_stop
+        event_data:
+          room: '{{ room }}'
+      - trigger: template
+        value_template: '{{ (state_attr(cast, ''app_name'') or '''') | lower != ''dashcast''
+          }}'
+      timeout:
+        minutes: '{{ minutes | int }}'
+      continue_on_timeout: true
+    - alias: 'Timer ran out and the cameras are still up: turn them off'
+      if:
+      - condition: template
+        value_template: '{{ wait.trigger is none and (state_attr(cast, ''app_name'')
+          or '''') | lower == ''dashcast'' }}'
+      then:
+      - action: media_player.turn_off
+        target:
+          entity_id: '{{ universal if was_off | bool(true) else cast }}'
+        continue_on_error: true
+show_cameras_on_tvs:
+  alias: Show cameras on TVs
+  description: Shows one or more live security cameras on one or more TVs, or takes
+    them off. Use it whenever the user asks to show, display, put up, cast or stream
+    a camera (front door, front window, doorbell, back door, back yard, patio, parking,
+    parking exit, or all cameras) on a TV, or to stop showing the cameras. Several
+    cameras appear together in a grid. Without a TV it uses the TV in the room the
+    request was made from. The cameras turn off by themselves after 10 minutes unless
+    a different number of minutes is given (0 = keep them on). The answer lists the
+    cameras and TVs used, TVs whose show was interrupted, and TVs skipped because
+    they were busy.
+  mode: parallel
+  max: 10
+  icon: mdi:cctv
+  fields:
+    cameras:
+      selector:
+        select:
+          multiple: true
+          options:
+          - front door
+          - front doorbell
+          - back door
+          - back yard
+          - patio
+          - parking
+          - parking exit
+          - front window
+          - all
+      name: Cameras
+      description: Which cameras to show. Pick one or more, or 'all'. Not needed when
+        stop_showing is true.
+    tvs:
+      name: TVs
+      description: Which TVs to use, by room. 'living room' and 'salon' are the same
+        TV. Leave empty for the TV in the room the user is in. 'all' = every TV (TVs
+        busy playing a show are skipped).
+      selector:
+        select:
+          multiple: true
+          options:
+          - here
+          - living room
+          - salon
+          - kitchen
+          - bedroom
+          - hotbox
+          - patio
+          - workshop
+          - all
+    minutes:
+      name: Minutes
+      description: Turn the cameras off after this many minutes (default 10, 0 = keep
+        them on until stopped).
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 240
+          mode: box
+    stop_showing:
+      name: Stop showing
+      description: true = take the cameras off those TVs (turns those TVs off) instead
+        of showing them.
+      default: false
+      selector:
+        boolean: {}
+  sequence:
+  - alias: Cameras (go2rtc streams on Frigate) and TVs
+    variables:
+      cam_map:
+        front door: front_door_camera_sub
+        front doorbell: front_doorbell_camera_sub
+        back door: back_door_camera_sub
+        back yard: back_yard_camera_sub
+        patio: patio_camera_sub
+        parking: parking_camera_sub
+        parking exit: parking_exit_camera_sub
+        front window: front_window_camera_sub
+      tv_map:
+        salon:
+          cast: media_player.salon_chromecast
+          universal: media_player.universal_salon_chromecast
+          power: ''
+        kitchen:
+          cast: media_player.kitchen_google_hub
+          universal: media_player.universal_kitchen_chromecast
+          power: ''
+        bedroom:
+          cast: media_player.bedroom_chromecast
+          universal: media_player.universal_bedroom_chromecast
+          power: ''
+        hotbox:
+          cast: media_player.hotbox_top_chromecast
+          universal: media_player.universal_hotbox_top_chromecast
+          power: media_player.hotbox_roku_tv
+        patio:
+          cast: media_player.patio_chromecast
+          universal: media_player.universal_patio_chromecast
+          power: ''
+        workshop:
+          cast: media_player.workshop_chromecast
+          universal: media_player.universal_workshop_chromecast
+          power: media_player.lg_workshop_tv
+      area_to_room:
+        salon: salon
+        kitchen: kitchen
+        bedroom: bedroom
+        hotbox: hotbox
+        hotbox_top: hotbox
+        patio: patio
+        workshop: workshop
+      page: http://192.168.0.15:8123/local/camera_grid.html
+      stopping: '{{ stop_showing | default(false) | bool(false) }}'
+      minutes: '{{ minutes | default(10) | int(10) }}'
+  - alias: Read the requested cameras
+    variables:
+      cam_pick: "{%- set aliases = {'doorbell': 'front doorbell', 'reolink front doorbell':
+        'front doorbell', 'front': 'front door', 'window': 'front window', 'front
+        windows': 'front window', 'entrance': 'front door', 'backyard': 'back yard',
+        'yard': 'back yard', 'garden': 'back yard', 'driveway': 'parking', 'parking
+        lot': 'parking', 'garage': 'parking', 'everything': 'all', 'every': 'all',
+        'all cameras': 'all'} -%}\n{%- set raw = cameras | default([], true) -%}\n{%-
+        set raw = [raw] if raw is string else raw | list -%}\n{%- set ns = namespace(keys=[],
+        unknown=[], all=false) -%}\n{%- for c in raw -%}\n  {%- set k = c | string
+        | lower | regex_replace('^camera[.]', '') | replace('_', ' ') | regex_replace('^the
+        ', '') | regex_replace(' (camera|cam|cameras|cams)$', '') | trim -%}\n  {%-
+        set k = aliases.get(k, k) -%}\n  {%- if k == 'all' -%}{%- set ns.all = true
+        -%}\n  {%- elif k in cam_map -%}{%- if k not in ns.keys -%}{%- set ns.keys
+        = ns.keys + [k] -%}{%- endif -%}\n  {%- elif k -%}{%- set ns.unknown = ns.unknown
+        + [c | string] -%}{%- endif -%}\n{%- endfor -%}\n{{ {'keys': (cam_map.keys()
+        | list) if ns.all else ns.keys, 'unknown': ns.unknown} }}"
+  - alias: Read the requested TVs ('here' = the asking satellite's room, else Maxi's
+      room)
+    variables:
+      tv_pick: "{%- set aliases = {'living room': 'salon', 'livingroom': 'salon',
+        'living': 'salon', 'sony': 'salon', 'kitchen hub': 'kitchen', 'kitchen google
+        hub': 'kitchen', 'nest hub': 'kitchen', 'hub': 'kitchen', 'hotbox top': 'hotbox',
+        'roku': 'hotbox', 'lg': 'workshop', 'every': 'all', 'everywhere': 'all', 'all
+        tvs': 'all', 'this room': 'here', 'this': 'here', 'here': 'here'} -%}\n{%-
+        set raw = tvs | default([], true) -%}\n{%- set raw = [raw] if raw is string
+        else raw | list -%}\n{%- set ns = namespace(rooms=[], unknown=[], here=false,
+        all=false) -%}\n{%- for t in raw -%}\n  {%- set k = t | string | lower | regex_replace('^media_player[.]',
+        '') | replace('universal_', '') | replace('_chromecast', '') | replace('_',
+        ' ') | regex_replace('^the ', '') | regex_replace(' (tv|tvs|television|screen|chromecast)$',
+        '') | trim -%}\n  {%- set k = aliases.get(k, k) -%}\n  {%- if k == 'all' -%}{%-
+        set ns.all = true -%}\n  {%- elif k == 'here' or not k -%}{%- set ns.here
+        = true -%}\n  {%- elif k in tv_map -%}{%- if k not in ns.rooms -%}{%- set
+        ns.rooms = ns.rooms + [k] -%}{%- endif -%}\n  {%- else -%}{%- set ns.unknown
+        = ns.unknown + [t | string] -%}{%- endif -%}\n{%- endfor -%}\n{%- set sats
+        = states.assist_satellite | selectattr('state', 'in', ['processing', 'responding'])
+        | sort(attribute='last_changed', reverse=true) | list -%}\n{%- set origin
+        = area_id(sats[0].entity_id) if sats else none -%}\n{%- set loc = states('sensor.maxi_location_by_petro_v2')
+        | lower | replace(' ', '_') -%}\n{%- set here_room = area_to_room.get(origin)
+        or area_to_room.get(loc) or '' -%}\n{%- set want_here = ns.here or (raw |
+        count == 0) -%}\n{%- set rooms = ns.rooms + ([here_room] if want_here and
+        here_room and here_room not in ns.rooms else []) -%}\n{{ {'rooms': (tv_map.keys()
+        | list) if ns.all else rooms, 'all': ns.all, 'unknown': ns.unknown, 'want_here':
+        want_here, 'here_room': here_room, 'origin_area': origin or '', 'maxi_room':
+        loc} }}"
+  - alias: 'Nothing usable: say why'
+    if:
+    - condition: template
+      value_template: '{{ tv_pick.rooms | count == 0 or (not stopping and cam_pick[''keys'']
+        | count == 0) }}'
+    then:
+    - variables:
+        result:
+          error: "{%- if tv_pick.rooms | count == 0 -%}\n  {%- if tv_pick.unknown
+            -%}No TV called {{ tv_pick.unknown | join(', ') }}. TVs: living room (salon),
+            kitchen, bedroom, hotbox, patio, workshop.\n  {%- else -%}There is no
+            TV in {{ (tv_pick.origin_area or tv_pick.maxi_room or 'this room') | replace('_',
+            ' ') }}. Say which TV: living room, kitchen, bedroom, hotbox, patio or
+            workshop.{%- endif -%}\n{%- else -%}\n  {%- if cam_pick.unknown -%}No
+            camera called {{ cam_pick.unknown | join(', ') }}. {% endif -%}Cameras:
+            front door, front window, front doorbell, back door, back yard, patio,
+            parking, parking exit.\n{%- endif -%}"
+    - stop: Nothing to show
+      response_variable: result
+  - alias: What each TV is doing now
+    variables:
+      tv_lists: "{%- set ns = namespace(busy=[], off=[], up=[]) -%}\n{%- for r in
+        tv_pick.rooms -%}\n  {%- set t = tv_map[r] -%}\n  {%- set app = (state_attr(t.cast,
+        'app_name') or '') | lower -%}\n  {%- set u = states(t.universal) -%}\n  {%-
+        if app == 'dashcast' -%}{%- set ns.up = ns.up + [r] -%}\n  {%- elif u in ['playing',
+        'paused', 'buffering'] -%}{%- set ns.busy = ns.busy + [r] -%}{%- endif -%}\n
+        \ {%- if u in ['off', 'unavailable', 'unknown', 'standby'] -%}{%- set ns.off
+        = ns.off + [r] -%}{%- endif -%}\n{%- endfor -%}\n{{ {'busy': ns.busy, 'off':
+        ns.off, 'up': ns.up} }}"
+  - alias: Stop showing cameras
+    if:
+    - condition: template
+      value_template: '{{ stopping }}'
+    then:
+    - alias: For each TV
+      repeat:
+        for_each: '{{ tv_pick.rooms }}'
+        sequence:
+        - alias: End its auto-off timer
+          event: camera_tv_session_stop
+          event_data:
+            room: '{{ repeat.item }}'
+        - alias: Turn the TV off if it shows the cameras
+          if:
+          - condition: template
+            value_template: '{{ repeat.item in tv_lists.up }}'
+          then:
+          - action: media_player.turn_off
+            target:
+              entity_id: '{{ tv_map[repeat.item].universal }}'
+            continue_on_error: true
+    - variables:
+        result:
+          stopped: '{{ tv_lists.up }}'
+          were_not_showing_cameras: '{{ tv_pick.rooms | reject(''in'', tv_lists.up)
+            | list }}'
+    - stop: Stopped
+      response_variable: result
+  - alias: Pick the TVs (with 'all', leave busy TVs alone) and build the page URL
+    variables:
+      skipped: '{{ tv_lists.busy if tv_pick.all else [] }}'
+      targets: '{{ tv_pick.rooms | reject(''in'', skipped) | list }}'
+      url: '{{ page }}?t={{ as_timestamp(now()) | int }}{% for k in cam_pick[''keys'']
+        %}&src={{ cam_map[k] }}{% endfor %}'
+  - alias: Start each TV (helper runs on its own, so the answer comes right away)
+    repeat:
+      for_each: '{{ targets }}'
+      sequence:
+      - action: script.turn_on
+        target:
+          entity_id: script.show_cameras_on_one_tv
+        data:
+          variables:
+            room: '{{ repeat.item }}'
+            cast: '{{ tv_map[repeat.item].cast }}'
+            universal: '{{ tv_map[repeat.item].universal }}'
+            power: '{{ tv_map[repeat.item].power }}'
+            url: '{{ url }}'
+            minutes: '{{ minutes }}'
+            was_off: '{{ repeat.item in tv_lists.off }}'
+  - alias: Answer
+    variables:
+      result:
+        cameras: '{{ cam_pick[''keys''] }}'
+        tvs: '{{ targets }}'
+        interrupted: '{{ targets | select(''in'', tv_lists.busy) | list }}'
+        skipped_busy: '{{ skipped }}'
+        unknown_cameras: '{{ cam_pick.unknown }}'
+        unknown_tvs: '{{ tv_pick.unknown }}'
+        turns_off: '{{ ''at '' ~ (now() + timedelta(minutes=minutes)).strftime(''%H:%M'')
+          if minutes > 0 else ''only when asked'' }}'
+  - stop: Done
+    response_variable: result
+security_alert_in_maxis_room:
+  alias: Security alert in Maxi's room
+  description: 'Wakes Maxi when someone is confirmed at a window or door at night.
+    Sends a high-priority notification (security_alerts_notifications channel, camera
+    snapshot, "Blare inside alert?" and "Open Camera" buttons; Open Camera opens /security-cameras/<camera>),
+    says "Security alert. Someone is at the <opening>." on the speaker in the room
+    where he sleeps, then says it again on that room''s TV, which it turns on, and
+    leaves the camera stream on the TV. Room = sensor.where_is_maxi_sleeping; when
+    he isn''t asleep, the room he is in (sensor.maxi_location_by_petro_v2); otherwise
+    the bedroom. Rooms without a TV only get the speaker. The speaker speaks before
+    the TV on purpose: if both play at once, the Speaker/Chromecast Mutual Mute automation
+    mutes one of them, so the TV is unmuted again before it speaks. Runs once at a
+    time, with a 2-minute cooldown in which further calls are dropped. Started by
+    "Alarm: night vibration on the windows and back door".'
+  icon: mdi:shield-alert
+  mode: single
+  max_exceeded: silent
+  fields:
+    opening:
+      name: Opening
+      description: What is being touched, as spoken, e.g. hotbox window.
+      required: true
+      example: hotbox window
+      selector:
+        text: {}
+    camera:
+      name: Camera
+      description: Camera to snapshot for the notification. Its Open Camera button
+        opens /security-cameras/<camera without camera.>, so the camera needs a page
+        on that dashboard.
+      required: true
+      example: camera.back_door_camera
+      selector:
+        entity:
+          filter:
+          - domain: camera
+    stream:
+      name: Camera stream
+      description: go2rtc stream (on 192.168.0.11:1984) to show on the TV.
+      required: true
+      example: back_door_camera_sub
+      selector:
+        text: {}
+  sequence:
+  - alias: Pick the room, its speaker and its TV
+    variables:
+      rooms:
+        bedroom:
+          speaker: media_player.mass_bedroom_vpe_speaker
+          tv: media_player.universal_bedroom_chromecast
+          cast: media_player.bedroom_chromecast
+        hotbox:
+          speaker: media_player.mass_hotbox_wiim_speaker
+          tv: media_player.universal_hotbox_top_chromecast
+          cast: media_player.hotbox_top_chromecast
+        salon:
+          speaker: media_player.mass_salon_wiim_speaker
+          tv: media_player.universal_salon_chromecast
+          cast: media_player.salon_chromecast
+        workshop:
+          speaker: media_player.mass_workshop_wiim_speaker
+          tv: media_player.universal_workshop_chromecast
+          cast: media_player.workshop_chromecast
+        kitchen:
+          speaker: media_player.mass_kitchen_wiim_speaker
+          tv: media_player.universal_kitchen_chromecast
+          cast: media_player.kitchen_google_hub
+        patio:
+          speaker: media_player.mass_patio_wiim_speaker
+          tv: media_player.universal_patio_chromecast
+          cast: media_player.patio_chromecast
+        closet:
+          speaker: media_player.mass_closet_vpe_speaker
+          tv: ''
+          cast: ''
+        lounge:
+          speaker: media_player.mass_lounge_wiim_speaker
+          tv: ''
+          cast: ''
+        hallway:
+          speaker: media_player.mass_hallway_wiim_speaker
+          tv: ''
+          cast: ''
+        bathroom:
+          speaker: media_player.mass_bathroom_vpe_speaker
+          tv: ''
+          cast: ''
+      room: '{%- set alias = {''entrance'': ''hallway'', ''hotbox_top'': ''hotbox'',
+        ''hotbox_down'': ''hotbox''} -%} {%- set sleeping = states(''sensor.where_is_maxi_sleeping'')
+        | lower -%} {%- set here = states(''sensor.maxi_location_by_petro_v2'') |
+        lower -%} {%- set sleeping = alias.get(sleeping, sleeping) -%} {%- set here
+        = alias.get(here, here) -%} {{ sleeping if sleeping in rooms else (here if
+        here in rooms else ''bedroom'') }}'
+      speaker: '{{ rooms[room].speaker }}'
+      tv: '{{ rooms[room].tv }}'
+      cast: '{{ rooms[room].cast }}'
+      message: Security alert. Someone is at the {{ opening }}.
+      stream_url: http://192.168.0.11:1984/stream.html?src={{ stream }}
+  - alias: Snapshot the camera for the notification
+    action: camera.snapshot
+    target:
+      entity_id: '{{ camera }}'
+    data:
+      filename: /media/security_alert_in_maxis_room.png
+    continue_on_error: true
+  - alias: Notify Maxi, turn the TV on and speak on the speaker, all at once
+    parallel:
+    - alias: High-priority notification on the security channel
+      action: notify.maxi_notification_group
+      continue_on_error: true
+      data:
+        title: Someone is at the {{ opening }}
+        message: Vibration on the {{ opening }} with a person outside at {{ now().strftime('%H:%M')
+          }}. Announced in the {{ room }}{{ ' (speaker and TV)' if cast != '' else
+          '' }}.
+        data:
+          ttl: 0
+          priority: high
+          channel: security_alerts_notifications
+          tag: security_alert_in_maxis_room
+          image: /media/local/security_alert_in_maxis_room.png
+          actions:
+          - action: trigger_inside_alert
+            title: Blare inside alert?
+          - action: URI
+            title: Open Camera
+            uri: /security-cameras/{{ camera.split('.')[1] }}
+    - alias: Turn the room's TV on
+      if:
+      - '{{ tv != '''' }}'
+      then:
+      - action: media_player.turn_on
+        target:
+          entity_id: '{{ tv }}'
+        continue_on_error: true
+    - alias: Announce on the room's speaker
+      sequence:
+      - alias: Speaker to 60%
+        action: media_player.volume_set
+        target:
+          entity_id: '{{ speaker }}'
+        data:
+          volume_level: 0.6
+        continue_on_error: true
+      - alias: Say it (local Piper voice, works without internet)
+        action: tts.speak
+        target:
+          entity_id: tts.piper_2
+        data:
+          media_player_entity_id: '{{ speaker }}'
+          message: '{{ message }}'
+          cache: true
+        continue_on_error: true
+      - alias: Let the speaker finish before the TV talks
+        delay:
+          seconds: 5
+  - alias: Then the TV - say it again and show the camera
+    if:
+    - '{{ cast != '''' }}'
+    then:
+    - alias: Wait for the TV to be on (max 25 s)
+      wait_template: '{{ states(tv) not in [''off'', ''unavailable'', ''unknown'']
+        }}'
+      timeout:
+        seconds: 25
+      continue_on_timeout: true
+    - alias: Unmute it (the mutual-mute automation may have muted it while the speaker
+        talked)
+      action: media_player.volume_mute
+      target:
+        entity_id: '{{ tv }}'
+      data:
+        is_volume_muted: false
+      continue_on_error: true
+    - alias: Say it on the TV
+      action: tts.speak
+      target:
+        entity_id: tts.piper_2
+      data:
+        media_player_entity_id: '{{ cast }}'
+        message: '{{ message }}'
+        cache: true
+      continue_on_error: true
+    - alias: Give it time to start
+      delay:
+        seconds: 2
+    - alias: Wait for it to finish (max 15 s)
+      wait_template: '{{ not is_state(cast, ''playing'') }}'
+      timeout:
+        seconds: 15
+      continue_on_timeout: true
+    - alias: Show the camera on the TV
+      action: dash_cast.load_url
+      data:
+        entity_id: '{{ cast }}'
+        url: '{{ stream_url }}'
+        force: true
+      continue_on_error: true
+  - alias: Cooldown - at most one alert every 2 minutes
+    delay:
+      minutes: 2
+myriam_drive_time:
+  alias: How far Myriam is (her driving time home)
+  description: 'How far away Myriam is, in time: the driving time by car, with live
+    traffic, from where Myriam is now (her phone''s GPS) to home. Use this tool for
+    ANY question about how far Myriam is, how long Myriam would take to get home or
+    to get here, when she could be home, or how many minutes away she is; do not use
+    directions or get_route for that. Returns speech: say exactly that, in the language
+    of the user. Maxi 2026-11-25.'
+  icon: mdi:car-clock
+  mode: parallel
+  max: 3
+  sequence:
+  - alias: 'Already here: binary_sensor.myriam_at_maxis (home zone AND the house Wi-Fi;
+      her GPS alone false-arrives from her place a street away)'
+    if:
+    - condition: state
+      entity_id: binary_sensor.myriam_at_maxis
+      state: 'on'
+    then:
+    - variables:
+        result:
+          status: here
+          speech: Myriam is already here.
+    - stop: Myriam is here
+      response_variable: result
+  - alias: 'Where she is: person.myriam (her phone''s GPS), when that position came
+      in, and the zone she is in, if any'
+    variables:
+      lat: '{{ state_attr(''person.myriam'', ''latitude'') }}'
+      lon: '{{ state_attr(''person.myriam'', ''longitude'') }}'
+      fix_at: '{{ states.person.myriam.last_updated.isoformat() if states.person.myriam
+        else none }}'
+      zone_name: '{{ states(''person.myriam'') if states(''person.myriam'') not in
+        [''home'', ''not_home'', ''unknown'', ''unavailable''] else '''' }}'
+  - alias: No position
+    if:
+    - condition: template
+      value_template: '{{ lat is not number or lon is not number }}'
+    then:
+    - variables:
+        result:
+          status: no_position
+          speech: 'I don''t know where Myriam is right now: her phone isn''t sharing
+            its position.'
+    - stop: No position
+      response_variable: result
+  - alias: Google's route by car with traffic, from her to home (the trip planner's
+      request, packages/transit_trip.yaml)
+    action: rest_command.transit_trip_compute_car_walk_route
+    data:
+      body: '{{ {''origin'': {''location'': {''latLng'': {''latitude'': lat, ''longitude'':
+        lon}}}, ''destination'': {''location'': {''latLng'': {''latitude'': state_attr(''zone.home'',
+        ''latitude''), ''longitude'': state_attr(''zone.home'', ''longitude'')}}},
+        ''travelMode'': ''DRIVE'', ''routingPreference'': ''TRAFFIC_AWARE'', ''polylineQuality'':
+        ''OVERVIEW'', ''languageCode'': ''en'', ''units'': ''METRIC''} }}'
+    response_variable: road
+    continue_on_error: true
+  - alias: The route
+    variables:
+      road_status: '{{ road.status if road is defined else ''no response'' }}'
+      route: '{{ (road.content.routes | default([]) | first | default(none)) if road
+        is defined and road.status == 200 and road.content is mapping else none }}'
+  - alias: 'No route: say so, with the distance in a straight line'
+    if:
+    - condition: template
+      value_template: '{{ route is none or route.duration is not defined }}'
+    then:
+    - variables:
+        result:
+          status: '{{ ''no_route'' if road_status == 200 else ''error'' }}'
+          routes_status: '{{ road_status }}'
+          speech: '{%- from ''transit_trip.jinja'' import hm, spoken_minutes, short_distance
+            -%}{{ ''Google found no driving route from Myriam to home.'' if road_status
+            == 200 else ''I could not reach Google directions right now.'' }} Myriam
+            is {{ short_distance((distance(lat, lon) | float(0)) * 1000) }} from home
+            in a straight line.'
+    - stop: No route
+      response_variable: result
+  - alias: Her driving time with traffic, the part of it due to traffic, and what
+      to say (with the time of her position when it is over 10 minutes old)
+    variables:
+      seconds: '{{ route.duration | replace(''s'', '''') | int(0) }}'
+      static_seconds: '{{ (route.staticDuration | replace(''s'', '''') | int(0)) if
+        route.staticDuration is defined else none }}'
+      traffic_minutes: '{{ ((seconds - static_seconds) / 60) | round(0) | int if static_seconds
+        is not none else 0 }}'
+      distance_m: '{{ route.distanceMeters | default(0) | int(0) }}'
+      stale: '{{ fix_at is not none and now() - as_datetime(fix_at) > timedelta(minutes=10)
+        }}'
+      speech: '{%- from ''transit_trip.jinja'' import hm, spoken_minutes, short_distance
+        -%}{%- set when = (''As of '' ~ hm(fix_at) ~ '', '') if stale else '''' -%}{%-
+        set verb = ''was'' if stale else ''is'' -%}{%- if distance_m < 50 -%}{{ when
+        }}Myriam {{ verb }} right by home.{%- else -%}{{ when }}Myriam {{ verb }}{{
+        ('' at '' ~ zone_name ~ '','') if zone_name else '''' }} {{ ''less than a
+        minute'' if seconds < 60 else spoken_minutes((seconds / 60) | round(0) | int)
+        }} from home by car, {{ short_distance(distance_m) }} away.{{ ('' That includes
+        '' ~ spoken_minutes(traffic_minutes) ~ '' of traffic.'') if traffic_minutes
+        >= 5 else '''' }}{%- endif -%}'
+  - alias: What the assistant says, plus details for follow-up questions
+    variables:
+      result:
+        status: ok
+        speech: '{{ speech }}'
+        minutes_with_traffic: '{{ (seconds / 60) | round(0) | int }}'
+        minutes_without_traffic: '{{ (static_seconds / 60) | round(0) | int if static_seconds
+          is not none else none }}'
+        distance_km: '{{ (distance_m / 1000) | round(1) }}'
+        via: '{{ route.description | default('''') }}'
+        home_by_if_leaving_now: '{%- from ''transit_trip.jinja'' import hm, spoken_minutes,
+          short_distance -%}{{ hm((now() + timedelta(seconds=seconds)).isoformat())
+          }}'
+        position_time: '{%- from ''transit_trip.jinja'' import hm, spoken_minutes,
+          short_distance -%}{{ hm(fix_at) }}'
+        zone: '{{ zone_name }}'
+  - stop: Driving time found
+    response_variable: result
+tablet_play_rotating_show:
+  alias: 'Tablets: play the show on a rotating cover'
+  description: Called by the rotating show covers (rows 2+ of the TV-show grids) on
+    the tablets. Plays the show that sensor.tablet_show_slot_NN holds on the given
+    TV as a shuffled queue, like the fixed covers. A tap within 3 s of a rotation
+    plays the show that was there before, which the tablet may still have been showing.
+    A 1st-gen Nest Hub gets one random episode instead (it can't play the Jellyfin
+    receiver's streams).
+  icon: mdi:television-play
+  mode: parallel
+  max: 10
+  fields:
+    slot:
+      name: Slot
+      description: Slot number, 1 to 20 (sensor.tablet_show_slot_01 to _20).
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 20
+          mode: box
+    player:
+      name: TV
+      description: The room TV's cast media player.
+      required: true
+      selector:
+        entity:
+          domain: media_player
+  sequence:
+  - variables:
+      slot_entity: sensor.tablet_show_slot_{{ '%02d' | format(slot | int(0)) }}
+      rotated: '{{ state_attr(slot_entity, ''rotated'') or '''' }}'
+      just_rotated: "{{ rotated != '' and as_datetime(rotated) is not none\n   and
+        (now() - as_datetime(rotated)).total_seconds() < 3\n   and state_attr(slot_entity,
+        'previous_series_id') not in [none, '', 'None'] }}"
+      series_id: '{{ state_attr(slot_entity, ''previous_series_id'') if just_rotated
+        else state_attr(slot_entity, ''series_id'') }}'
+      show: '{{ state_attr(slot_entity, ''previous_name'') if just_rotated else states(slot_entity)
+        }}'
+  - condition: template
+    value_template: '{{ series_id not in [none, '''', ''None''] }}'
+  - if:
+    - condition: template
+      value_template: '{{ (device_attr(player, ''model'') or '''') is search(''Nest
+        Hub|Home Hub'') }}'
+    then:
+    - action: script.jellyfin_play_random_episode_on_a_tv
+      data:
+        show: '{{ show }}'
+        series_id: '{{ series_id }}'
+        player: '{{ player }}'
+    else:
+    - action: jellyfin_cast.play_item
+      data:
+        entity_id: '{{ player }}'
+        item_id: '{{ series_id }}'
+        item_type: Series
+        shuffle: true
+set_one_light_to_an_hs_color:
+  alias: Set one light to an HS color
+  description: Sets one light to the given [hue, saturation], leaving brightness alone.
+    Started once per light with script.turn_on by the Hue Dial blueprint's saturation
+    steps, so a dial tick never waits on a slow light and is never cut off half-way
+    through a room.
+  mode: parallel
+  max: 250
+  max_exceeded: silent
+  icon: mdi:palette
+  fields:
+    target_light:
+      name: Target light
+      description: Light to change.
+      required: true
+      selector:
+        entity:
+          domain: light
+    hs_color:
+      name: HS color
+      description: '[hue 0-360, saturation 0-100].'
+      required: true
+      example: '[30, 60]'
+      selector:
+        object: {}
+    transition_speed:
+      name: Transition
+      description: Fade time in seconds.
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 0.5
+          unit_of_measurement: s
+  sequence:
+  - alias: Set the light to the HS color
+    action: light.turn_on
+    target:
+      entity_id: '{{ target_light }}'
+    data:
+      hs_color: '{{ hs_color }}'
+      transition: '{{ transition_speed | default(1) }}'
+    continue_on_error: true
+set_lights_to_a_brightness:
+  alias: Set lights to a brightness
+  description: 'Sets the given lights to one brightness, leaving their colour alone.
+    Used by the Hue Dial blueprint for its slow (LIFX / OpenRGB) lights: started with
+    script.turn_on so the dial never waits on them, and mode: restart so a newer value
+    replaces one that is still being sent instead of queueing behind it.'
+  mode: restart
+  icon: mdi:brightness-6
+  fields:
+    target_lights:
+      name: Target lights
+      description: Lights to change.
+      required: true
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    brightness:
+      name: Brightness
+      description: 0-255; 0 switches the lights off.
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 255
+    transition_speed:
+      name: Transition
+      description: Fade time in seconds.
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 0.5
+          unit_of_measurement: s
+  sequence:
+  - alias: Set the lights to the brightness
+    action: light.turn_on
+    target:
+      entity_id: '{{ target_lights }}'
+    data:
+      brightness: '{{ brightness | int }}'
+      transition: '{{ transition_speed | default(1) }}'
+    continue_on_error: true
+set_one_light_to_a_brightness:
+  alias: Set one light to a brightness
+  description: 'Sets one light to a brightness, leaving its colour alone. Started
+    once per LIFX light on every Hue Dial tick with script.turn_on: each tick''s command
+    runs to the end, so the next tick cannot cut it off half-way (a LIFX matrix reads
+    every zone back before writing the new brightness).'
+  mode: parallel
+  max: 250
+  max_exceeded: silent
+  icon: mdi:brightness-6
+  fields:
+    target_light:
+      name: Target light
+      description: Light to change.
+      required: true
+      selector:
+        entity:
+          domain: light
+    brightness:
+      name: Brightness
+      description: 0-255; 0 switches the light off.
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 255
+    transition_speed:
+      name: Transition
+      description: Fade time in seconds.
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 0.5
+          unit_of_measurement: s
+  sequence:
+  - alias: Set the light to the brightness
+    action: light.turn_on
+    target:
+      entity_id: '{{ target_light }}'
+    data:
+      brightness: '{{ brightness | int }}'
+      transition: '{{ transition_speed | default(1) }}'
+    continue_on_error: true
