@@ -12,9 +12,22 @@
   that one speaker. While the group is powered on, MA already hands an
   announcement to each member itself, so the group is used as before.
 
-  home_group_members(group)  JSON list of the group's members.
-  home_group_targets(group)  JSON list: [group] while it is on, otherwise its
-                             members. Unavailable players are dropped.
+  Why the WiiMs are listed here (2026-11-13): while the group is off, its
+  group_members attribute is not the group's member list. It went from the
+  six WiiMs to the hotbox alone that afternoon, so broadcasts and the burglar
+  alarm reached only the hotbox and the VPEs. While the group is on it is
+  right (the members really synced in it). Keep home_group_rooms in step with
+  the Home Group in Music Assistant (same rooms as
+  script.start_a_random_maxi_playlist; the patio is not in the group).
+
+  home_group_wiims()          JSON list of the Home Group's WiiMs, one per room
+                              of home_group_rooms.
+  home_group_members(group)   JSON list: the members synced in the group while
+                              it is on, otherwise home_group_wiims().
+  home_group_targets(group)   JSON list: while the group is on, [group] plus any
+                              of its WiiMs not synced in it (one playing on its
+                              own still hears it); while it is off, each WiiM.
+  Unavailable players are dropped.
 
   Use:  {% from 'speakers.jinja' import home_group_targets %}
         {{ home_group_targets() | from_json }}
@@ -22,14 +35,28 @@
   After editing:  Developer Tools -> Actions -> "Reload custom Jinja2 templates"
 -#}
 
+{%- macro home_group_wiims() -%}
+{%- set home_group_rooms = ['salon', 'workshop', 'kitchen', 'lounge', 'hallway', 'hotbox'] -%}
+{%- set ns = namespace(out=[]) -%}
+{%- for room in home_group_rooms -%}
+{%- set ns.out = ns.out + ['media_player.mass_' ~ room ~ '_wiim_speaker'] -%}
+{%- endfor -%}
+{{- ns.out | reject('is_state', 'unavailable') | list | to_json -}}
+{%- endmacro -%}
+
 {%- macro home_group_members(group='media_player.group_mass_home_group_speakers') -%}
+{%- if states(group) in ['off', 'unavailable', 'unknown'] -%}
+{{- home_group_wiims() -}}
+{%- else -%}
 {{- (state_attr(group, 'group_members') or []) | reject('is_state', 'unavailable') | list | to_json -}}
+{%- endif -%}
 {%- endmacro -%}
 
 {%- macro home_group_targets(group='media_player.group_mass_home_group_speakers') -%}
 {%- if states(group) in ['off', 'unavailable', 'unknown'] -%}
-{{- home_group_members(group) -}}
+{{- home_group_wiims() -}}
 {%- else -%}
-{{- [group] | to_json -}}
+{%- set synced = state_attr(group, 'group_members') or [] -%}
+{{- ([group] + (home_group_wiims() | from_json | reject('in', synced) | list)) | to_json -}}
 {%- endif -%}
 {%- endmacro -%}
