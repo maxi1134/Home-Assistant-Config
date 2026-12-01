@@ -5536,11 +5536,13 @@
   mode: single
 - id: '1732406375683'
   alias: Lower volume if police is detected in the front during a party
-  description: During a party, when the front door camera sees a person and the average
-    speaker volume is above 40%, asks LLM Vision whether a police officer or security
-    guard is in the picture. If yes, notifies Maxi and lowers five house speakers
-    to 30% and the home speaker group to 28%. Both levels go through party_volume()
-    so the party volume cap does not halve them on the device.
+  description: 'When the front door camera sees a person and the average unmuted speaker
+    volume is above 25% (at any time: the party-mode condition is disabled), asks
+    LLM Vision whether a police officer or security guard is in the picture. If yes,
+    notifies Maxi with the picture and lowers the seven WiiM speakers (hallway, workshop,
+    kitchen, salon, lounge, hotbox, patio) to 24%, then 1.5 s later runs script.equalize_home_group_volume,
+    which evens out the house speakers and mutes the rooms without motion. The 24%
+    goes through party_volume() so the party volume cap does not halve it on the device.'
   triggers:
   - alias: Person seen by the front door camera
     trigger: numeric_state
@@ -5557,11 +5559,10 @@
     condition: numeric_state
     entity_id: sensor.template_average_unmuted_speakers_volume
     above: 25
-    note: 'The sensor is in percent (0-100) and averages volume sliders. This automation
-      only runs during a party, when Music Assistant caps the WiiMs and scales their
-      sliders, so party_volume_device() turns the reading back into device percent:
-      40 means 40% on the speakers. Was above 0.4 (0.4%) until 2026-11-03, which passed
-      whenever anything played.'
+    note: 'The sensor is in percent (0-100) and averages volume sliders. During a
+      party Music Assistant caps the WiiMs and scales their sliders, so party_volume_device()
+      turns the reading back into device percent: 25 means 25% on the speakers. Was
+      above 0.4 (0.4%) until 2026-11-03, which passed whenever anything played.'
     value_template: '{% from ''party_volume.jinja'' import party_volume_device %}{{
       party_volume_device(state.state) }}'
   actions:
