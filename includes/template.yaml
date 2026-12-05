@@ -511,7 +511,7 @@
   - trigger:
       - trigger: state
         entity_id:
-          - sensor.myriam_location_by_petro
+          - sensor.myriam_location_by_petro_2
           - sensor.active_sleeper_amount
           - sensor.active_sleepers
           - sensor.last_active_room
@@ -525,7 +525,7 @@
       - name: Is myriam asleep?
         unique_id: "is_myriam_asleep"
         state: >
-            {% set room = states('sensor.myriam_location_by_petro') %}  {# get the current myriam location sensor state #}
+            {% set room = states('sensor.myriam_location_by_petro_2') %}  {# get the current myriam location sensor state #}
             {% set sleeperamount = states('sensor.active_sleeper_amount') | int(0) %}
             {% set activesleeperrooms = (state_attr('sensor.active_sleepers', 'rooms') or {}).values() | list %}
             {% set lasttvactiveroom = states('sensor.last_active_room') %}
@@ -1270,26 +1270,9 @@
   # ─── "Now Playing" Per-Device Sensors ───
   # Extracts human-readable "now playing" text for each Chromecast and speaker.
   # Shows series/episode info for TV, or artist/album for music.
-  - trigger:
-      - trigger: state
-        entity_id:
-          - media_player.hotbox_top_chromecast
-          - media_player.patio_chromecast
-          - media_player.workshop_chromecast
-          - media_player.group_mass_home_group_speakers
-          - media_player.mass_bathroom_vpe_speaker
-          - media_player.mass_closet_vpe_speaker
-          - media_player.mass_lounge_wiim_speaker
-          - media_player.mass_kitchen_wiim_speaker
-          - media_player.mass_hallway_wiim_speaker
-          - media_player.mass_salon_wiim_speaker
-          - media_player.mass_workshop_wiim_speaker
-          - media_player.mass_patio_wiim_speaker
-          - media_player.mass_hotbox_wiim_speaker
-          - media_player.mass_bedroom_vpe_speaker
-      - trigger: homeassistant
-        event: start
-    sensor:
+  # State-based since 2026-12-04: each sensor re-renders only when its own player changes. The old shared trigger on
+  # all 14 players re-rendered every sensor on any player's update (about 3.3k renders/h for about 234 updates/h).
+  - sensor:
       # ── Chromecast "Now Playing" Sensors ──
       # Each sensor below extracts a human-readable "now playing" string from a Chromecast.
       # Priority: TV show (Series S##E##) > Music (Title - Album by Artist) > generic title.
@@ -2087,7 +2070,6 @@
           - sensor.amount_partners_home
           - input_boolean.party_mode
           - input_boolean.kink_party
-          - input_select.vibe_arc_phase
           # misc
           - vacuum.roborock_qrevo_curv_series
           - sensor.maxi_room_transitions
@@ -2289,7 +2271,8 @@
 
   # ─── Origami media pop-up heart (maxi_mobile, 2026-11-12) ───
   # On while the track playing on the pop-up's selected speaker (Following resolves to its active child) is a
-  # Music Assistant favorite. Asks MA's library on every track/speaker change and after a favorite button press.
+  # Music Assistant favorite. Asks MA's library when the selected speaker's track changes, when another speaker is
+  # selected and after a favorite button press.
   - trigger:
       - trigger: state
         entity_id: input_select.origami_selected_speaker
@@ -2322,6 +2305,14 @@
           - button.group_mass_home_speakers_favorite_current_song
       - trigger: homeassistant
         event: start
+    # Only the selected speaker's own track changes count (2026-12-04). Grouped speakers change track together, and
+    # every extra trigger during the 2 s delay was dropped with a "Trigger Update Coordinator: Already running"
+    # warning (about 75/h). Following mirrors its active child's track, so its own trigger also covers a room change.
+    condition:
+      - condition: template
+        value_template: >-
+          {{ not (trigger.entity_id | default('')).startswith('media_player.')
+             or trigger.entity_id == states('input_select.origami_selected_speaker') }}
     action:
       - delay: 2   # MA saves a favorite a moment after the button press; a track change settles in the meantime
       - variables:
