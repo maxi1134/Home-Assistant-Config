@@ -349,7 +349,7 @@
   - alias: Person detected near the back entrance
     entity_id:
     - binary_sensor.back_entrance_presence_person_occupancy
-    - binary_sensor.reolink_back_door_camera_person
+    - binary_sensor.back_door_camera_person
     - binary_sensor.hotbox_window_presence_person_occupancy
     - binary_sensor.back_door_camera_person_occupancy
     to: 'on'
@@ -1161,19 +1161,21 @@
   mode: single
 - id: '1713813890992'
   alias: Reload tablets 4 minutes after HA restarts
-  description: Shortly after Home Assistant starts (when minutes since boot first
-    falls between 3 and 5), reloads the start page on eight tablets and the front
-    door phone.
+  description: Four minutes after Home Assistant starts, reloads the start page on
+    seven Kiosk tablets and the front door phone.
   triggers:
-  - alias: 3 to 5 minutes after boot
-    entity_id:
-    - sensor.bootminutes
-    below: 5
-    above: 3
-    trigger: numeric_state
+  - alias: Home Assistant started
+    trigger: homeassistant
+    event: start
   conditions: []
   actions:
-  - alias: Reload the start page on nine kiosks
+  - alias: Wait 4 minutes for integrations to settle
+    delay:
+      hours: 0
+      minutes: 4
+      seconds: 0
+      milliseconds: 0
+  - alias: Reload the start page on seven tablets and the front door phone
     metadata: {}
     data: {}
     target:
@@ -1184,15 +1186,18 @@
       - button.kiosk_kitchen_tablet_reload_page
       - button.kiosk_bedroom_tablet_reload_page
       - button.front_door_phone_load_start_url
-      - button.kiosk_salon_tablet_reload_page
+      - button.kiosk_salon_desktop_tablet_reload_page
       - button.kiosk_serrver_tablet_reload_page
     action: button.press
   mode: single
 - id: '1713824382107'
   alias: Turn on lights automatically
   description: When motion is detected in a room, turns on that room's lights that
-    are off (except those labelled High Intensity Light), unless someone is sleeping
-    there or the alarm is armed away or triggered.
+    are off (except those labelled High Intensity Light, and the voice assistant and
+    tablet screens, which 'Assist turn on ESP32 endpoint screens when room is occupied'
+    handles) in one call, unless someone is sleeping there or the alarm is armed away
+    or triggered. One call since 2026-12-04, so an unresponsive bulb no longer holds
+    up the rest of the room.
   triggers:
   - alias: Motion detected in a room
     entity_id:
@@ -1241,25 +1246,27 @@
     variables:
       off_lights_in_room: "{{ [area_id(trigger.entity_id)]\n  | map('area_entities')
         | sum(start=[])\n  | select('match', '^light.')\n  | select('is_state', 'off')\n
-        \ | reject('in', label_entities('High Intensity Light'))\n  | unique | list
-        }}"
-  - alias: 'For each off light: turn it on'
-    repeat:
-      sequence:
-      - alias: Turn on the light
-        metadata: {}
-        data: {}
-        target:
-          entity_id: '{{off_lights_in_room[repeat.index - 1]    }}'
-        action: light.turn_on
-        continue_on_error: true
-      for_each: '{{off_lights_in_room}}'
+        \ | reject('in', label_entities('High Intensity Light'))\n  | reject('match',
+        'light.*screen$')\n  | unique | list }}"
+  - alias: Turn on the off lights in one call
+    if:
+    - alias: At least one light is off
+      condition: template
+      value_template: '{{ off_lights_in_room | count > 0 }}'
+    then:
+    - alias: Turn on the lights
+      action: light.turn_on
+      target:
+        entity_id: '{{ off_lights_in_room }}'
+      continue_on_error: true
   mode: parallel
   max: 25
 - id: '1713826329670'
   alias: Mute speakers when the room is empty
   description: When a room has had no motion for 5 minutes while music following is
-    on and Maxi is not in that room, mutes the room's playing Music Assistant speakers.
+    on, Maxi is not in that room and nobody is flagged as sleeping there, mutes the
+    room's playing Music Assistant speakers, except one playing the thunderstorm sleep
+    sound.
   triggers:
   - alias: Room empty for 5 min
     entity_id:
@@ -1287,14 +1294,21 @@
     condition: template
     value_template: '{{ states(''sensor.maxi_location_by_petro_v2'') not in [area_id(trigger.entity_id)]
       | string  }}'
+  - alias: Make sure no sleeper is present
+    condition: template
+    value_template: '{{ area_id(trigger.entity_id) | string | lower not in states(''sensor.active_sleeper_rooms'')
+      | string | lower }}'
+    note: Same check as the unmute automation. A still sleeper trips no motion and
+      petro_v2 can drift to a neighbouring room (closet radar), so without it the
+      hotbox thunderstorm got muted overnight (2026-12-02).
   actions:
-  - alias: List the room's playing speakers
+  - alias: List the room's playing speakers, skipping the thunderstorm
     variables:
-      playing_speakers: '{{ [area_id(trigger.entity_id)]   | map(''area_entities'')
-        | sum(start=[]) |    select(''search'', ''mass'') | select(''is_state'',''playing'')
-        | unique | list }}
-
-        '
+      playing_speakers: "{%- set ns = namespace(speakers=[]) -%}\n{%- for s in [area_id(trigger.entity_id)]
+        | map('area_entities') | sum(start=[]) | select('search', 'mass') | select('is_state',
+        'playing') | unique -%}\n  {%- if 'thunderstorm' not in state_attr(s, 'media_title')
+        | string | lower -%}\n    {%- set ns.speakers = ns.speakers + [s] -%}\n  {%-
+        endif -%}\n{%- endfor -%}\n{{ ns.speakers }}"
   - alias: Mute only when motion is off
     choose:
     - conditions:
@@ -1769,7 +1783,7 @@
     target:
       entity_id:
       - button.kiosk_hallway_wall_tablet_reload_page
-      - button.kiosk_salon_tablet_reload_page
+      - button.kiosk_salon_desktop_tablet_reload_page
   mode: single
 - id: '1714497353040'
   alias: Turn off lights when the house is empty
@@ -2131,16 +2145,15 @@
   mode: single
 - id: '1715696933725'
   alias: Tell maxi about the weather when he awakes
-  description: Meant to send Maxi's phone the current Montreal weather and outside
-    temperature 5 minutes after Maxi wakes up at home between 06:45 and 10:00. The
-    trigger waits for the asleep sensor to become 'awake', but that sensor only reports
-    'on' and 'off', so it never fires.
+  description: Sends Maxi's phone the current Montreal weather and outside temperature
+    5 minutes after Maxi wakes up (sensor.is_maxi_asleep goes from on to off) at home
+    between 06:45 and 10:00.
   triggers:
-  - alias: Maxi asleep sensor 'awake' for 5 min
+  - alias: Maxi wakes up (asleep sensor off for 5 min)
     entity_id:
     - sensor.is_maxi_asleep
-    from:
-    to: awake
+    from: 'on'
+    to: 'off'
     for:
       hours: 0
       minutes: 5
@@ -2383,22 +2396,16 @@
   mode: single
 - id: '1715788063807'
   alias: Tell maxi when his watch is charged
-  description: Sends a notification to Maxi when his watch battery reaches 100% while
-    charging, so he knows to unplug it.
+  description: Sends Maxi a notification when the watch battery climbs above 95% (it
+    tops out around 97%, so it never reported 100). The watch's battery-state and
+    charger sensors never change, so the upward crossing itself is the charging signal.
   triggers:
-  - alias: Watch battery reaches 100%
+  - alias: Watch battery climbs above 95%
+    trigger: numeric_state
     entity_id:
     - sensor.maxi_watch_battery_level
-    to:
-    - '100'
-    trigger: state
-  conditions:
-  - alias: Watch is charging or full
-    condition: state
-    entity_id: sensor.maxi_watch_battery_state
-    state:
-    - full
-    - charging
+    above: 95
+  conditions: []
   actions:
   - alias: 'Notify Maxi: watch is charged'
     metadata: {}
@@ -3099,7 +3106,8 @@
   description: When Maxi's sleeping location changes while Maxi is home and alone,
     plays the thunderstorm rain sound on the Music Assistant speaker in that room
     at 42% volume, first unjoining it from any group. If the thunderstorm is already
-    playing there, it only resets the volume to 42%.
+    playing there, it only resets the volume to 42%; a speaker left idle or paused
+    on the thunderstorm counts as not playing, so it gets started.
   triggers:
   - alias: Maxi's sleeping location changes
     entity_id:
@@ -3145,8 +3153,11 @@
     if:
     - alias: Speaker is not playing the thunderstorm
       condition: template
-      value_template: '{{ state_attr(sleeper_speaker_mass, ''media_title'') != ''thunderstorm''
-        }}'
+      value_template: '{{ not (is_state(sleeper_speaker_mass, ''playing'') and ''thunderstorm''
+        in state_attr(sleeper_speaker_mass, ''media_title'') | string | lower) }}'
+      note: 'Checks the state as well as the title: an idle speaker keeps its last
+        media_title, so a leftover thunderstorm title only reset the volume and never
+        started the sound (2026-11-30 and 2026-12-01).'
     then:
     - alias: Unjoin the speaker from its group
       action: media_player.unjoin
@@ -3205,15 +3216,15 @@
   mode: single
 - id: '1717287475672'
   alias: Raise volume when the AC starts in a room
-  description: When the workshop AC, bedroom plug or hotbox AC switch turns on, raises
-    the volume one step on that room's Music Assistant speakers that are playing and
-    unmuted.
+  description: When the workshop AC, bedroom plug, hotbox AC or salon air purifier
+    turns on, raises the volume one step on that room's playing, unmuted Music Assistant
+    speakers. The purifier plug has no area, so it is mapped to the salon explicitly.
   triggers:
-  - alias: Room AC or plug turns on
+  - alias: Room AC, plug or salon air purifier turns on
     entity_id:
     - switch.zooz_workshop_ac
     - switch.zooz_bedroom_plug
-    - button.plug_salon_air_purifier_reset_accumulated_values
+    - switch.plug_salon_air_purifier
     - switch.zooz_hotbox_ac
     to:
     - 'on'
@@ -3222,13 +3233,16 @@
     trigger: state
   conditions: []
   actions:
+  - alias: Find the appliance's room (the purifier plug has no area)
+    variables:
+      room: '{{ area_id(trigger.entity_id) or {''switch.plug_salon_air_purifier'':
+        ''salon''}.get(trigger.entity_id) }}'
   - alias: Raise volume on the room's playing speakers
     metadata: {}
     data: {}
     target:
-      entity_id: '{{ area_entities(area_id(trigger.entity_id))|select(''search'',
-        ''media_player.mass'')|select(''is_state_attr'', ''is_volume_muted'', false)|select(''is_state'',
-        ''playing'')| list }}'
+      entity_id: '{{ (area_entities(room) if room else [])|select(''search'', ''media_player.mass'')|select(''is_state_attr'',
+        ''is_volume_muted'', false)|select(''is_state'', ''playing'')| list }}'
     action: media_player.volume_up
   mode: single
 - id: '1717290684944'
@@ -4612,176 +4626,6 @@
     target:
       entity_id: light.front_door_light
   mode: single
-- id: '1729519649402'
-  alias: Front door automation on unlock for conditional codes
-  description: 'When guest code 6 is entered on the front door keypad while Maxi is
-    home: if guest entry is enabled and party mode is on, snapshots the door, unlocks
-    it, shows a multilingual welcome on the front door phone and announces that a
-    guest is being let in, clearing the text once the door relocks. Otherwise it makes
-    a doorbell-style ''Someone is at the front door!'' announcement. Its trigger and
-    keypad sensors no longer exist, so it currently never runs.'
-  triggers:
-  - alias: Guest code 6 used on the front door lock
-    trigger: state
-    entity_id:
-    - sensor.lock_front_door_action_user
-    to: '6'
-    id: A Guest
-  conditions:
-  - alias: Was the door unlocked with the keypad?
-    condition: template
-    value_template: '{{  states(''sensor.lock_front_door_action_source_name'') ==
-      ''keypad'' }}'
-  - alias: Maxi is home
-    condition: state
-    entity_id: person.maximiliano
-    state: home
-  actions:
-  - alias: Handle the guest code
-    choose:
-    - alias: Triggered by the guest code
-      conditions:
-      - alias: Triggered by guest code 6
-        condition: trigger
-        id:
-        - A Guest
-      sequence:
-      - alias: Let in or announce, by guest settings
-        choose:
-        - alias: Guest entry on in party mode → let in
-          conditions:
-          - alias: Guest code entry is enabled
-            condition: state
-            entity_id: input_boolean.front_door_event_unlocking_code_automation_condition
-            state:
-            - 'on'
-          - alias: Party mode is on
-            condition: state
-            entity_id: input_boolean.party_mode
-            state:
-            - 'on'
-          sequence:
-          - alias: Snapshot the front door camera
-            metadata: {}
-            data:
-              filename: /media/front_door_guest_let_in.png
-            target:
-              entity_id: camera.front_door_ptz_camera_clear
-            action: camera.snapshot
-          - alias: Unlock the front door
-            action: lock.unlock
-            target:
-              entity_id: lock.lock_front_door
-            data:
-              code: '2487'
-          - alias: Wait up to 2 min for the door to unlock
-            wait_for_trigger:
-            - alias: Front door unlocks
-              trigger: state
-              entity_id:
-              - lock.lock_front_door
-              to:
-              - unlocked
-            continue_on_timeout: true
-            timeout:
-              hours: 0
-              minutes: 2
-              seconds: 0
-              milliseconds: 0
-            enabled: true
-          - alias: Show the welcome text on the front door phone
-            action: input_text.set_value
-            metadata: {}
-            target:
-              entity_id: input_text.front_door_phone_text
-            data:
-              value: Welcome; Enter! Bienvenu, Entrez! Bienvenido, Entra!
-          - alias: Announce a guest is being let in
-            metadata: {}
-            data:
-              url: 'http://192.168.0.11:1984/stream.html?&src=front_door_camera_sub&mode=webrtc
-
-                '
-              message: A guest is being let in through the front door
-              color: Blue
-              phone_data:
-                message: A guest is being let in through the front door
-                data:
-                  channel: doorbell_notifications
-                  image: /media/local/front_door_guest_let_in.png
-                  actions:
-                  - action: URI
-                    title: Security Tab
-                    uri: /maxi-mobile/main-view-new#security_popup
-                  - action: REPLY
-                    title: Enter Text
-                  - action: URI
-                    title: Open Camera
-                    uri: /security-cameras/front_door_camera
-            action: script.broadcast_alert_in_the_house
-            continue_on_error: true
-          - alias: Show the welcome text again
-            action: input_text.set_value
-            metadata: {}
-            target:
-              entity_id: input_text.front_door_phone_text
-            data:
-              value: Welcome; Enter! Bienvenu, Entrez! Bienvenido, Entra!
-          - alias: Wait up to 2 min for the door to relock
-            wait_for_trigger:
-            - alias: Front door locked for 10 s
-              trigger: state
-              entity_id:
-              - lock.lock_front_door
-              to:
-              - locked
-              for:
-                hours: 0
-                minutes: 0
-                seconds: 10
-              from:
-              - unlocked
-            continue_on_timeout: true
-            timeout:
-              hours: 0
-              minutes: 2
-              seconds: 0
-              milliseconds: 0
-            enabled: true
-          - alias: Reset front door phone text to Empty
-            action: input_text.set_value
-            metadata: {}
-            target:
-              entity_id: input_text.front_door_phone_text
-            data:
-              value: Empty
-        default:
-        - metadata: {}
-          data:
-            url: 'http://192.168.0.11:1984/stream.html?&src=front_door_camera_sub&mode=webrtc
-
-              '
-            message: Someone is at the front door!
-            color: Blue
-            phone_data:
-              message: Someone is at the door!
-              data:
-                channel: doorbell_notifications
-                image: 'https://hass.purgatoire.ca/api/frigate/notifications/{{states("sensor.latest_frigate_event_id")}}/snapshot.jpg
-
-                  '
-                actions:
-                - action: URI
-                  title: Security Tab
-                  uri: /maxi-mobile/main-view-new#security_popup
-                - action: REPLY
-                  title: Enter Text
-                - action: URI
-                  title: Open Camera
-                  uri: /security-cameras/front_door_camera
-          action: script.broadcast_alert_in_the_house
-          alias: 'Otherwise: doorbell-style announcement'
-  mode: restart
 - id: '1729698675763'
   alias: Notify when someone leaves through front door
   description: When the front door lock reports unlocked while the front outside door
@@ -4949,17 +4793,10 @@
       minutes: 1
       seconds: 0
   conditions:
-  - alias: Hallway tablet shows the music page
-    condition: or
-    conditions:
-    - alias: Music subview with camera anchor
-      condition: state
-      entity_id: sensor.kiosk_hallway_wall_tablet_current_page
-      state: http://127.0.0.1:2325/tablets-subviews/subview-music#camera_motion_detected
-    - alias: Music subview
-      condition: state
-      entity_id: sensor.kiosk_hallway_wall_tablet_current_page
-      state: http://127.0.0.1:2325/tablets-subviews/subview-music
+  - alias: 'Hallway tablet shows the music page (with or without ?kiosk / #anchor)'
+    condition: template
+    value_template: '{{ states(''sensor.kiosk_hallway_wall_tablet_current_page'')
+      is search(''/tablets-subviews/subview-music([?#]|$)'') }}'
   actions:
   - alias: Reload the hallway tablet start page
     action: button.press
@@ -6028,9 +5865,10 @@
 - id: '1734282252470'
   alias: Assist Unmute ESP32 endpoints when room is occupied
   description: 'When motion is detected in a room with no sleeper, unmutes that room''s
-    voice assistant microphones by turning off every ''…mute'' switch in the room.
-    The salon Sony TV''s own mute switch is skipped: unmuting it together with the
-    speakers made the mutual mute automation flip the TV and WiiM back and forth (2026-10-25).'
+    voice assistant microphones: one call turns off the room''s ''…mute'' switches
+    that are on. The salon Sony TV''s own mute switch is skipped: unmuting it together
+    with the speakers made the mutual mute automation flip the TV and WiiM back and
+    forth (2026-10-25). State-aware since 2026-12-04.'
   triggers:
   - alias: Motion detected in a room
     entity_id:
@@ -6061,31 +5899,29 @@
       not in states(''sensor.active_sleeper_rooms'') | string  }}'
     enabled: true
   actions:
-  - alias: List the room's mute switches
+  - alias: List the room's mute switches that are on
     variables:
-      esp32_mute_entities: '{{([area_id(trigger.entity_id)]  | map(''area_entities'')
-        | sum(start=[]) |select(''match'', ''switch.*mute$'') | reject(''eq'', ''switch.salon_sony_tv_mute'')
-        | select(''has_value'') |  unique | list ) }}
-
-        '
-  - alias: 'For each mute switch: turn it off'
-    repeat:
-      sequence:
-      - alias: Turn off the mute switch
-        metadata: {}
-        data: {}
-        target:
-          entity_id: '{{esp32_mute_entities[repeat.index - 1]    }}'
-        action: switch.turn_off
-      for_each: '{{esp32_mute_entities}}'
+      esp32_mute_entities: '{{ [area_id(trigger.entity_id)] | map(''area_entities'')
+        | sum(start=[]) | select(''match'', ''switch.*mute$'') | reject(''eq'', ''switch.salon_sony_tv_mute'')
+        | select(''is_state'', ''on'') | unique | list }}'
+  - alias: Unmute them in one call
+    if:
+    - alias: At least one to change
+      condition: template
+      value_template: '{{ esp32_mute_entities | count > 0 }}'
+    then:
+    - alias: Unmute them in one call
+      action: switch.turn_off
+      target:
+        entity_id: '{{ esp32_mute_entities }}'
   mode: parallel
   max: 25
 - id: '1734282372322'
   alias: Assist mute ESP32 endpoints when room is unoccupied
   description: 'When a room (other than the bedroom) has had no motion for 2 minutes,
-    mutes its voice assistant microphones by turning on every ''…mute'' switch in
-    the room. The salon Sony TV''s own mute switch is skipped (2026-10-25): the TV
-    is handled by the mutual mute automation.'
+    mutes its voice assistant microphones: one call turns on the room''s ''…mute''
+    switches that are still off. The salon Sony TV''s own mute switch is skipped (2026-10-25):
+    the TV is handled by the mutual mute automation. State-aware since 2026-12-04.'
   triggers:
   - alias: Room empty for 2 min
     entity_id:
@@ -6113,29 +5949,28 @@
     - 'on'
   conditions: []
   actions:
-  - alias: List the room's mute switches
+  - alias: List the room's mute switches that are still off
     variables:
-      esp32_mute_entities: '{{([area_id(trigger.entity_id)]  | map(''area_entities'')
-        | sum(start=[]) |select(''match'', ''switch.*mute$'') | reject(''eq'', ''switch.salon_sony_tv_mute'')
-        | select(''has_value'') |  unique | list ) }}
-
-        '
-  - alias: 'For each mute switch: turn it on'
-    repeat:
-      sequence:
-      - alias: Turn on the mute switch
-        metadata: {}
-        data: {}
-        target:
-          entity_id: '{{esp32_mute_entities[repeat.index - 1]    }}'
-        action: switch.turn_on
-      for_each: '{{esp32_mute_entities}}'
+      esp32_mute_entities: '{{ [area_id(trigger.entity_id)] | map(''area_entities'')
+        | sum(start=[]) | select(''match'', ''switch.*mute$'') | reject(''eq'', ''switch.salon_sony_tv_mute'')
+        | select(''is_state'', ''off'') | unique | list }}'
+  - alias: Mute them in one call
+    if:
+    - alias: At least one to change
+      condition: template
+      value_template: '{{ esp32_mute_entities | count > 0 }}'
+    then:
+    - alias: Mute them in one call
+      action: switch.turn_on
+      target:
+        entity_id: '{{ esp32_mute_entities }}'
   mode: parallel
   max: 25
 - id: '1734282532788'
   alias: Assist turn off ESP32 endpoint screens when room is unoccupied
-  description: When a room has had no motion for 1 minute 45 seconds, turns off the
-    voice assistant screens (lights ending in 'screen') in that room.
+  description: When a room has had no motion for 1 minute 45 seconds, one call turns
+    off the voice assistant screens (lights ending in 'screen') in that room that
+    are on. State-aware since 2026-12-04.
   triggers:
   - alias: Room empty for 1 min 45 s
     entity_id:
@@ -6161,35 +5996,37 @@
     to: 'off'
   conditions: []
   actions:
-  - alias: List the room's assistant screens
+  - alias: List the room's assistant screens that are on
     variables:
-      esp32_screens_entities: '{{([area_id(trigger.entity_id)]  | map(''area_entities'')
-        | sum(start=[]) |select(''match'', ''light.*screen$'') | select(''has_value'')
-        |  unique | list ) }}
-
-        '
-  - alias: 'For each screen: turn it off'
-    repeat:
-      sequence:
-      - alias: Turn off the screen
-        metadata: {}
-        data: {}
-        target:
-          entity_id: '{{esp32_screens_entities[repeat.index - 1]    }}'
-        action: light.turn_off
-      for_each: '{{esp32_screens_entities}}'
+      esp32_screens_entities: '{{ [area_id(trigger.entity_id)] | map(''area_entities'')
+        | sum(start=[]) | select(''match'', ''light.*screen$'') | select(''is_state'',
+        ''on'') | unique | list }}'
+  - alias: Turn them off in one call
+    if:
+    - alias: At least one to change
+      condition: template
+      value_template: '{{ esp32_screens_entities | count > 0 }}'
+    then:
+    - alias: Turn them off in one call
+      action: light.turn_off
+      target:
+        entity_id: '{{ esp32_screens_entities }}'
   mode: parallel
   max: 25
 - id: '1734282569650'
   alias: Assist turn on ESP32 endpoint screens when room is occupied
-  description: When motion is detected in a room with no sleeper, turns on the voice
-    assistant screens (lights ending in 'screen') in that room.
+  description: When motion is detected in a room with no sleeper, one call turns on
+    the voice assistant screens (lights ending in 'screen') in that room that are
+    off. State-aware since 2026-12-04. Since 2026-12-05 it also watches the hotbox
+    group (the hotbox bed tablet's screen), which only the lights-on automation used
+    to turn on.
   triggers:
   - alias: Motion detected in a room
     entity_id:
     - binary_sensor.group_lounge_motion_occupancy
     - binary_sensor.group_hallway_motion_occupancy
     - binary_sensor.group_kitchen_motion_occupancy
+    - binary_sensor.group_hotbox_motion_occupancy
     - binary_sensor.group_hotbox_top_motion_occupancy
     - binary_sensor.group_workshop_motion_occupancy
     - binary_sensor.group_hotbox_down_motion_occupancy
@@ -6212,23 +6049,21 @@
     value_template: '{{ area_id(trigger.entity_id) | replace(''_top'','''') | replace(''_down'','''')
       not in states(''sensor.active_sleeper_rooms'') | string  }}'
   actions:
-  - alias: List the room's assistant screens
+  - alias: List the room's assistant screens that are off
     variables:
-      esp32_screens_entities: '{{([area_id(trigger.entity_id)]  | map(''area_entities'')
-        | sum(start=[]) |select(''match'', ''light.*screen$'') | select(''has_value'')
-        |  unique | list ) }}
-
-        '
-  - alias: 'For each screen: turn it on'
-    repeat:
-      sequence:
-      - alias: Turn on the screen
-        metadata: {}
-        data: {}
-        target:
-          entity_id: '{{esp32_screens_entities[repeat.index - 1]    }}'
-        action: light.turn_on
-      for_each: '{{esp32_screens_entities}}'
+      esp32_screens_entities: '{{ [area_id(trigger.entity_id)] | map(''area_entities'')
+        | sum(start=[]) | select(''match'', ''light.*screen$'') | select(''is_state'',
+        ''off'') | unique | list }}'
+  - alias: Turn them on in one call
+    if:
+    - alias: At least one to change
+      condition: template
+      value_template: '{{ esp32_screens_entities | count > 0 }}'
+    then:
+    - alias: Turn them on in one call
+      action: light.turn_on
+      target:
+        entity_id: '{{ esp32_screens_entities }}'
   mode: parallel
   max: 25
 - id: '1734911416848'
@@ -6473,9 +6308,9 @@
     - media_player.mass_hotbox_wiim_speaker
     trigger: state
     attribute: is_volume_muted
-    to: 'false'
-    from: 'true'
-    enabled: 'true'
+    to: false
+    from: true
+    enabled: true
   conditions:
   - alias: Not playing the thunderstorm sound
     condition: template
@@ -6702,7 +6537,7 @@
     target:
       entity_id:
       - light.hotbox_desktop_tablet_screen
-      - switch.hotbox_hotbox_bed_tablet_screen
+      - light.kiosk_hotbox_bed_tablet_screen
     data: {}
   - alias: Turn off the hotbox Roku
     action: remote.turn_off
@@ -6716,7 +6551,7 @@
     target:
       entity_id:
       - light.hotbox_desktop_tablet_screen
-      - switch.hotbox_hotbox_bed_tablet_screen
+      - light.kiosk_hotbox_bed_tablet_screen
     data: {}
   mode: single
 - id: '1740690697244'
@@ -7670,7 +7505,7 @@
     trigger: state
     entity_id:
     - binary_sensor.back_entrance_presence_person_occupancy
-    - binary_sensor.reolink_back_door_camera_person
+    - binary_sensor.back_door_camera_person
     to: 'on'
   - alias: Car detected in the parking for 3 s
     trigger: state
@@ -8820,71 +8655,6 @@
         target:
           entity_id: light.plug_parking_lamp
   mode: single
-- id: '1744744086412'
-  alias: 'Frigate back Doors Notifications '
-  description: 'Frigate notifications for the back door camera (SgtBatten blueprint):
-    when Frigate detects a person in the back entrance, hotbox window or back door
-    zones and there is no back-yard party, sends a sticky red security notification
-    (''Back door Presence Detected'') to the users notification group, read aloud
-    by TTS, with a snapshot, a clip link, a live-stream button and a ''Blare Back
-    door horn'' button. It runs even while Maxi sleeps.'
-  use_blueprint:
-    path: SgtBatten/Stable.yaml
-    input:
-      presence_filter:
-      - ''
-      camera:
-      - camera.back_door_camera
-      notify_device: 351e8ae8a89482b8a4b05785f651bf91
-      title: Back door Presence Detected
-      message: '{{ label }} detected - {{ camera_name }} at {{event[''after''][''start_time'']|timestamp_custom(''%H:%M'')}}'
-      update_sub_label: false
-      subtitle: '{{ camera_name }}  presence triggered'
-      critical: 'false'
-      tts: true
-      tts_helper: input_text.frigate_alerted_ids
-      video: ''
-      attachment_2: '{{base_url}}/api/frigate{{client_id}}/notifications/{{review_id}}/review_preview.gif'
-      final_update: false
-      color: '#f44336'
-      icon: mdi:cctv
-      sticky: true
-      channel: security_alerts_notifications
-      url_1: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/{{camera}}/clip.mp4'
-      button_2: View Stream
-      url_2: '{{base_url}}/api/camera_proxy_stream/camera.{{trigger.payload_json[''after''][''camera'']
-        | lower | replace(''-'',''_'')}}?token={{state_attr( ''camera.'' ~ camera,
-        ''access_token'')}}'
-      cooldown: 0
-      attachment: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/snapshot.jpg?crop=1'
-      alert_once: true
-      labels:
-      - person
-      review_severity:
-      - alert
-      - detection
-      sound: default
-      custom_action_manual:
-      - action: switch.turn_on
-        metadata: {}
-        data: {}
-        target:
-          entity_id: switch.plug_back_door_horn
-      button_3: Blare Back door horn
-      url_3: custom-{{ this.entity_id }}
-      zone_filter: true
-      zones:
-      - back_entrance_presence
-      - hotbox_window_presence
-      - back_door_presence
-      master_condition:
-      - condition: state
-        entity_id: input_boolean.party_in_the_back_yard
-        state: 'off'
-      notify_group: users_notification_group
-      android_auto: false
-      final_delay: 2
-      base_url: https://hass.purgatoire.ca
 - id: '1744750292983'
   alias: Start bathroom muzak when door closes
   description: Starts playing the Bathroom Muzak playlist on shuffle at moderate volume
@@ -8987,7 +8757,7 @@
     entity_id:
     - binary_sensor.hotbox_window_presence_person_occupancy
     - binary_sensor.back_entrance_presence_person_occupancy
-    - binary_sensor.reolink_back_door_camera_person
+    - binary_sensor.back_door_camera_person
     from: 'off'
     to: 'on'
   conditions:
@@ -9007,7 +8777,7 @@
     data:
       brightness_pct: 100
     target:
-      entity_id: light.reolink_back_door_camera_floodlight
+      entity_id: light.back_door_camera_floodlight
   mode: single
 - id: '1744811034444'
   alias: Back door floodlight auto-mode on sunset, off on sunrise
@@ -9040,7 +8810,7 @@
         data:
           option: auto
         target:
-          entity_id: select.reolink_back_door_camera_floodlight_mode
+          entity_id: select.back_door_camera_floodlight_mode
     - alias: Sunrise → floodlight off
       conditions:
       - alias: Triggered at sunrise
@@ -9052,7 +8822,7 @@
         data:
           option: 'off'
         target:
-          entity_id: select.reolink_back_door_camera_floodlight_mode
+          entity_id: select.back_door_camera_floodlight_mode
   mode: single
 - id: '1744811669242'
   alias: Automatically turn off Back door light when there is no motion
@@ -9085,7 +8855,7 @@
     data: {}
     target:
       entity_id:
-      - light.reolink_back_door_camera_floodlight
+      - light.back_door_camera_floodlight
   mode: single
 - id: '1744811754806'
   alias: Alert when someone is in the back (Reolink)
@@ -9189,14 +8959,15 @@
   mode: single
 - id: '1745468097447'
   alias: 'Frigate front Doors Notifications '
-  description: 'Frigate notifications for the front door camera (SgtBatten blueprint):
-    when Frigate detects a person in the front door loitering zone and the neighbours
-    are not having a party, sends Maxi''s phone a sticky red security notification
-    (''Front Door Presence Detected'') with a snapshot, preview video, clip link and
-    buttons to view the stream or blare the front horn. A new notification follows
-    if the person stays put for more than 12 seconds; it runs even while Maxi sleeps.'
+  description: 'Frigate notifications for the front door, front window and doorbell
+    cameras (SgtBatten blueprint, local instant zone alerts fork): the moment Frigate
+    sees a person or a package enter one of the three front entrance zones, sends
+    Maxi''s phone a sticky red security notification (''Front Door Presence Detected'')
+    with a thumbnail of what it saw and buttons to view the clip, view the live stream
+    or blare the front horn. One notification per Frigate review, 5 s cooldown; it
+    runs even while Maxi sleeps.'
   use_blueprint:
-    path: SgtBatten/Stable.yaml
+    path: SgtBatten/Stable_instant.yaml
     input:
       presence_filter:
       - ''
@@ -9214,7 +8985,7 @@
       tts_helper: input_text.frigate_alerted_ids
       video: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/event_preview.gif?format=ts'
       attachment_2: '{{base_url}}/api/frigate{{client_id}}/notifications/{{review_id}}/review_preview.gif'
-      final_update: false
+      final_update: true
       color: '#f44336'
       icon: mdi:cctv
       sticky: true
@@ -9269,7 +9040,7 @@
     metadata: {}
     data: {}
     target:
-      entity_id: siren.reolink_back_door_camera_siren
+      entity_id: siren.back_door_camera_siren
   mode: single
 - id: '1747074693573'
   alias: Disable Automatic Back Horn when resident arrives
@@ -9438,13 +9209,15 @@
   alias: Open Salon Blind in relation to AC
   description: Opens the salon blinds to at least 29% position when the salon AC is
     on and the blinds are below that threshold, ensuring adequate airflow for the
-    air conditioner.
+    air conditioner. Since 2026-12-04 the blind trigger fires once when its position
+    drops below 29% instead of on every position step while it moves.
   triggers:
-  - alias: Salon blind position changes
-    trigger: state
+  - alias: Salon blind drops below 29%
+    trigger: numeric_state
     entity_id:
     - cover.cover_salon_blinds
     attribute: current_position
+    below: 29
   - alias: Salon AC plug turns on
     trigger: state
     entity_id:
@@ -9725,13 +9498,15 @@
   alias: Open workshop blind in relation to AC
   description: Opens the workshop blind to 29% when the workshop AC plug is on and
     the blind is less than 29% open, checked when the AC turns on and whenever the
-    blind moves.
+    blind moves. Since 2026-12-04 the blind trigger fires once when its position drops
+    below 29% instead of on every position step while it moves.
   triggers:
-  - alias: Workshop blind position changes
-    trigger: state
+  - alias: Workshop blind drops below 29%
+    trigger: numeric_state
     entity_id:
     - cover.cover_workshop_blinds
     attribute: current_position
+    below: 29
   - alias: Workshop AC plug turns on
     trigger: state
     entity_id:
@@ -10076,8 +9851,9 @@
     5  minutes
   description: 'Reloads the hallway tablet to its default dashboard URL after 5 minutes
     of no hallway occupancy, unless Maxi is in the hallway or the tablet is already
-    on the correct page or party mode. Maxi 2026-11-04: not from the transit trip
-    page either, which goes back by itself after 10 minutes.'
+    on its main view (under Kiosk the party display is a card on that view; the old
+    Fully party-page URLs were removed 2026-12-04). Maxi 2026-11-04: not from the
+    transit trip page either, which goes back by itself after 10 minutes.'
   triggers:
   - alias: Hallway empty for 5 min
     trigger: state
@@ -10097,19 +9873,14 @@
       condition: state
       entity_id: sensor.maxi_location_by_petro_v2
       state: hallway
-  - alias: Tablet not on main, party or transit trip page
+  - alias: Tablet not on the main view (party display included) or the transit trip
+      page
     condition: not
     conditions:
     - alias: Tablet on the entrance main view
       condition: state
       entity_id: sensor.kiosk_hallway_wall_tablet_current_page
       state: http://127.0.0.1:2325/tablet-entrance-dashboard/main-view
-    - alias: Tablet on the party page
-      condition: state
-      entity_id: sensor.kiosk_hallway_wall_tablet_current_page
-      state:
-      - http://192.168.0.15:8095/#/party
-      - http://192.168.0.15:8095/#/party?frameless=true
     - alias: Tablet on the transit trip page (it goes back by itself after 10 minutes)
       condition: state
       entity_id: sensor.kiosk_hallway_wall_tablet_current_page
@@ -10127,7 +9898,8 @@
     5 minutes
   description: Reloads the workshop tablet to its default dashboard URL after 10 minutes
     of no workshop occupancy, unless Maxi is in the workshop or the tablet is already
-    on the correct page or party mode.
+    on its main view (under Kiosk the party display is a card on that view; the old
+    Fully party-page URL was removed 2026-12-04).
   triggers:
   - alias: Workshop empty for 10 min
     trigger: state
@@ -10147,17 +9919,13 @@
       condition: state
       entity_id: sensor.maxi_location_by_petro_v2
       state: workshop
-  - alias: Tablet not on main or party page
+  - alias: Tablet not on the main view (party display included)
     condition: not
     conditions:
     - alias: Tablet on the workshop main view
       condition: state
       entity_id: sensor.kiosk_workshop_wall_tablet_current_page
       state: http://127.0.0.1:2325/tablet-workshop-dashboard/main-view
-    - alias: Tablet on the party page
-      condition: state
-      entity_id: sensor.kiosk_workshop_wall_tablet_current_page
-      state: http://192.168.0.15:8095/#/party?frameless=true
   actions:
   - alias: Reload the workshop tablet start page
     action: button.press
@@ -10171,13 +9939,15 @@
   alias: Open bedroom blind in relation to bedroom ac
   description: Opens the bedroom blinds to at least 19% position when the bedroom
     AC plug is on and the blinds are below that threshold, ensuring adequate airflow
-    for the air conditioner.
+    for the air conditioner. Since 2026-12-04 the blind trigger fires once when its
+    position drops below 19% instead of on every position step while it moves.
   triggers:
-  - alias: Bedroom blind position changes
-    trigger: state
+  - alias: Bedroom blind drops below 19%
+    trigger: numeric_state
     entity_id:
     - cover.cover_bedroom_blinds
     attribute: current_position
+    below: 19
   - alias: Bedroom AC plug turns on
     trigger: state
     entity_id:
@@ -10717,7 +10487,7 @@
         - salon
       - alias: Myriam is in the salon
         condition: state
-        entity_id: sensor.myriam_location_by_petro
+        entity_id: sensor.myriam_location_by_petro_2
         state:
         - salon
     then:
@@ -10778,7 +10548,7 @@
     action: light.turn_off
     metadata: {}
     target:
-      entity_id: light.kiosk_salon_tablet_screen
+      entity_id: light.kiosk_salon_desktop_tablet_screen
     data: {}
   mode: single
 - id: '1749333829084'
@@ -10955,9 +10725,8 @@
 - id: '1750025216771'
   alias: Mute speaker in room if Myriam receives or makes call
   description: When Myriam starts talking on the phone while music following is on,
-    mutes the playing speakers in the room of Myriam's phone and unmutes them when
-    the call ends. The phone's room comes from a Bermuda sensor that no longer exists,
-    so no speaker is found.
+    mutes the playing speakers in her room (sensor.myriam_location_by_petro_2) and
+    unmutes them when the call ends.
   triggers:
   - alias: Myriam starts talking
     entity_id:
@@ -10977,7 +10746,7 @@
   actions:
   - alias: Find playing speakers in Myriam's room
     variables:
-      playing_speakers: '{{ [area_id(states(''sensor.bermuda_myriam_phone_bps_zone''))]   |
+      playing_speakers: '{{ [area_id(states(''sensor.myriam_location_by_petro_2''))]   |
         map(''area_entities'') | sum(start=[]) |    select(''search'', ''speakers'')
         | select(''is_state'',''playing'') | unique | list }}
 
@@ -11119,9 +10888,9 @@
   mode: single
 - id: '1750445618240'
   alias: Adjust all player speakers volume when myriam arrives
-  description: When Myriam's GPS arrives home after more than 10 minutes away, re-applies
-    the time-of-day volume to every playing Music Assistant speaker using the speaker
-    volume script.
+  description: When Myriam arrives at Maxi's (binary_sensor.myriam_at_maxis turns
+    on) after more than 10 minutes away, re-applies the time-of-day volume to every
+    playing Music Assistant speaker using the speaker volume script.
   triggers:
   - trigger: state
     entity_id:
@@ -11131,10 +10900,10 @@
     to:
     - 'on'
   conditions:
-  - alias: The user has been not_home for over 600 seconds
+  - alias: Myriam was away for over 10 minutes
     condition: template
     value_template: '{{  ((as_timestamp((now()) )   - (as_timestamp(trigger.from_state.last_changed))))
-      | float > 600 and trigger.from_state.state == ''away'' }}'
+      | float > 600 and trigger.from_state.state == ''off'' }}'
   actions:
   - alias: List playing Music Assistant speakers
     variables:
@@ -11159,17 +10928,21 @@
   mode: restart
 - id: '1751301093156'
   alias: Mute speakers in room when Myriam's tablet starts jellyfin playback
-  description: When Myriam's tablet moves to another room while it is playing and
-    music following is on, mutes the playing speakers in its new room.
+  description: 'When Myriam''s tablet moves to another room (Bermuda: sensor.bermuda_myriam_tablet_area)
+    while it is playing and music following is on, mutes the playing speakers in its
+    new room. Needs the tablet''s Bluetooth transmitter on.'
   triggers:
   - alias: Myriam's tablet changes room (2 s)
     trigger: state
     entity_id:
-    - sensor.myriam_tablet_location_compounded
+    - sensor.bermuda_myriam_tablet_area
     for:
       hours: 0
       minutes: 0
       seconds: 2
+    not_to:
+    - unknown
+    - unavailable
   conditions:
   - alias: Music following is on
     condition: state
@@ -11185,10 +10958,10 @@
   actions:
   - alias: Find playing speakers in the tablet's room
     variables:
-      debug: '{{ states(''sensor.myriam_tablet_location_compounded'') }}
+      debug: '{{ states(''sensor.bermuda_myriam_tablet_area'') }}
 
         '
-      playing_speakers: '{{ [area_id(states(''sensor.myriam_tablet_location_compounded''))]   |
+      playing_speakers: '{{ [area_id(states(''sensor.bermuda_myriam_tablet_area''))]   |
         map(''area_entities'') | sum(start=[]) |    select(''search'', ''speakers'')
         | select(''is_state'',''playing'') | unique | list }}
 
@@ -11206,19 +10979,27 @@
   max: 10
 - id: '1751305945586'
   alias: Update Universal Myriam's Tablet Entity area when it changes room
-  description: Dynamically reassigns the universal Myriam tablet media player entity
-    to whichever area her tablet is currently located in, keeping area-based automations
-    accurate.
+  description: Moves the universal Myriam tablet media player to whichever area Bermuda
+    places her tablet in (sensor.bermuda_myriam_tablet_area, an area name converted
+    with area_id), keeping area-based automations accurate. Needs the tablet's Bluetooth
+    transmitter on.
   triggers:
   - alias: Myriam's tablet changes room (2 s)
     trigger: state
     entity_id:
-    - sensor.myriam_tablet_location_compounded
+    - sensor.bermuda_myriam_tablet_area
     for:
       hours: 0
       minutes: 0
       seconds: 2
-  conditions: []
+    not_to:
+    - unknown
+    - unavailable
+  conditions:
+  - alias: The Bermuda area matches a Home Assistant area
+    condition: template
+    value_template: '{{ area_id(states(''sensor.bermuda_myriam_tablet_area'')) is
+      not none }}'
   actions:
   - alias: Move the tablet player to that area
     action: homeassistant.add_entity_to_area
@@ -11226,9 +11007,7 @@
     data:
       entity_id:
       - media_player.universal_tablet_myriam_s8
-      area_id: '{{ states(''sensor.myriam_tablet_location_compounded'') }}
-
-        '
+      area_id: '{{ area_id(states(''sensor.bermuda_myriam_tablet_area'')) }}'
   mode: single
 - id: '1751650700641'
   alias: Return PTZ to doorway after 10 minutes
@@ -11361,14 +11140,15 @@
   max: 10
 - id: '1752001220545'
   alias: FRigate Arriving only Notification
-  description: 'Frigate notifications for people arriving at the front door (SgtBatten
-    blueprint): while ''waiting for someone'' is on and the neighbours are not having
-    a party, when Frigate sees a person pass through the front-of-window, front-of-door
-    and loitering zones in that order, sends Maxi''s phone a sticky red notification
-    (''Front Door Presence Detected'') with a snapshot, preview video, clip link and
-    buttons to view the stream or blare the front horn.'
+  description: 'Frigate notifications for people arriving at the front door (local
+    instant zone alerts fork of the SgtBatten blueprint): while ''waiting for someone''
+    is on and the neighbours are not having a party, the moment Frigate sees a person
+    pass through the front-of-window, front-of-door and loitering zones in that order,
+    sends Maxi''s phone a sticky red notification (''Front Door Presence Detected'')
+    with a thumbnail of the person, a clip link and buttons to view the stream or
+    blare the front horn.'
   use_blueprint:
-    path: SgtBatten/Stable.yaml
+    path: SgtBatten/Stable_instant.yaml
     input:
       presence_filter:
       - ''
@@ -13164,9 +12944,11 @@
       default_player_entity_id_input: media_player.group_mass_home_group_speakers
 - id: '1753302685762'
   alias: Adjust Kitchen Tablet brightness to match the lights
-  description: Keeps the hotbox bed tablet's screen brightness equal to the hotbox
-    bed lights' brightness (0 when they are off), updating 1 second after the lights
-    change.
+  description: 'Keeps the hotbox bed tablet''s screen brightness equal to the hotbox
+    bed lights'' brightness (the lowest level when they are off), updating 1 second
+    after the lights change. Only while the screen is on: it never wakes a dark screen.
+    Since 2026-12-01 the bed tablet is the Kiosk one (the former salon tablet), whose
+    screen is a light.'
   triggers:
   - alias: Hotbox bed lights change (1 s)
     trigger: state
@@ -13183,13 +12965,20 @@
       brightness: '{{ trigger.to_state.attributes.brightness | default(''0'', true)  }}
 
         '
-  - alias: Set the hotbox bed tablet screen brightness
-    action: number.set_value
-    metadata: {}
-    data:
-      value: '{{brightness}}'
-    target:
-      entity_id: number.hotbox_hotbox_bed_tablet_screen_brightness
+  - alias: 'Set the hotbox bed tablet screen brightness, only while it is on (Kiosk''s
+      screen is a light: a brightness change would wake a dark screen, and 0 would
+      switch it off, so the floor is 1)'
+    if:
+    - condition: state
+      entity_id: light.kiosk_hotbox_bed_tablet_screen
+      state: 'on'
+    then:
+    - action: light.turn_on
+      metadata: {}
+      target:
+        entity_id: light.kiosk_hotbox_bed_tablet_screen
+      data:
+        brightness: '{{ [brightness | int(0), 1] | max }}'
   mode: restart
 - id: '1753418041554'
   alias: Turn off lights automatically when room is empty and sleep mode is on
@@ -13718,15 +13507,17 @@
   mode: single
 - id: '1757437097586'
   alias: 'Mute speakers in rooms if myriam enters while talking '
-  description: Meant to mute the playing speakers in the room Myriam's phone enters
-    while she is on a call (and music following is on), unmuting them when she leaves
-    the room for 20 seconds or stops talking. Its trigger is a Bermuda zone sensor
-    that no longer exists, so it never runs.
+  description: Mutes the playing speakers in the room Myriam enters while she is on
+    a call (and music following is on), unmuting them when she leaves the room for
+    20 seconds or stops talking. Her room comes from sensor.myriam_location_by_petro_2.
   triggers:
-  - alias: Myriam's phone changes room
+  - alias: Myriam changes room
     entity_id:
-    - sensor.bermuda_myriam_phone_bps_zone
+    - sensor.myriam_location_by_petro_2
     trigger: state
+    not_to:
+    - unknown
+    - unavailable
   conditions:
   - alias: Music following is on
     condition: state
@@ -13739,7 +13530,7 @@
   actions:
   - alias: Find playing speakers in Myriam's room
     variables:
-      playing_speakers: '{{ [area_id(states(''sensor.bermuda_myriam_phone_bps_zone''))]   |
+      playing_speakers: '{{ [area_id(states(''sensor.myriam_location_by_petro_2''))]   |
         map(''area_entities'') | sum(start=[]) |    select(''search'', ''speakers'')
         | select(''is_state'',''playing'') | unique | list }}
 
@@ -13755,14 +13546,15 @@
     action: media_player.volume_mute
   - alias: Wait until Myriam leaves or hangs up
     wait_for_trigger:
-    - alias: Myriam's phone in a new room for 20 s
+    - alias: Myriam in another room (or lost) for 20 s
       trigger: state
       entity_id:
-      - sensor.bermuda_myriam_phone_bps_zone
+      - sensor.myriam_location_by_petro_2
       for:
         hours: 0
         minutes: 0
         seconds: 20
+      to:
     - alias: Myriam stops talking
       trigger: state
       entity_id:
@@ -14115,111 +13907,6 @@
     data: {}
     target:
       entity_id: siren.parking_exit_camera_siren
-  mode: restart
-- id: '1760287140341'
-  alias: Alert when parking siren goes on and offer to turn it off
-  description: When the parking exit camera siren turns on, snapshots the parking
-    exit camera and sends a 'Parking horn started' notification with a 'Stop the horn?'
-    button to Maxi, and to Myriam when she is at Maxi's. Tapping it within 3 minutes
-    turns off the camera siren; the horn plug itself is not turned off here.
-  triggers:
-  - alias: Parking camera siren turns on
-    entity_id:
-    - siren.parking_exit_camera_siren
-    to: 'on'
-    for:
-      hours: 0
-      minutes: 0
-      seconds: 0
-    trigger: state
-  conditions: []
-  actions:
-  - alias: Snapshot the parking exit camera
-    metadata: {}
-    data:
-      filename: /media/parking_horn_check.png
-    action: camera.snapshot
-    target:
-      entity_id: camera.parking_exit_camera
-  - alias: Notify Maxi and Myriam in parallel
-    parallel:
-    - alias: Notify Maxi and wait for a stop tap
-      sequence:
-      - alias: 'Notify Maxi: parking horn started'
-        action: notify.mobile_app_phone_maxi
-        metadata: {}
-        data:
-          message: Parking horn started
-          data:
-            image: /media/local/parking_horn_check.png
-            actions:
-            - action: stop_parking_horn
-              title: Stop the horn?
-            channel: security_alerts_notifications
-            ttl: 0
-            priority: high
-          title: Security breach
-      - alias: Wait up to 3 min for a stop tap
-        wait_for_trigger:
-        - alias: Stop-parking-horn button tapped
-          event_type: mobile_app_notification_action
-          context: {}
-          event_data:
-            action: stop_parking_horn
-          trigger: event
-        continue_on_timeout: false
-        timeout:
-          hours: 0
-          minutes: 3
-          seconds: 0
-          milliseconds: 0
-      - alias: Turn off the parking camera siren
-        action: siren.turn_off
-        metadata: {}
-        data: {}
-        target:
-          entity_id: siren.parking_exit_camera_siren
-    - alias: If Myriam is at Maxi's
-      if:
-      - alias: Myriam is at Maxi's
-        condition: state
-        entity_id: binary_sensor.myriam_at_maxis
-        state: 'on'
-      then:
-      - alias: 'Notify Myriam: parking horn started'
-        metadata: {}
-        data:
-          message: Parking horn started
-          data:
-            image: /media/local/parking_horn_check.png
-            actions:
-            - action: stop_parking_horn
-              title: Stop the horn?
-            channel: security_alerts_notifications
-            ttl: 0
-            priority: high
-          title: Security breach
-        action: notify.myriam_notification_group
-      - alias: Wait up to 3 min for a stop tap
-        wait_for_trigger:
-        - alias: Stop-parking-horn button tapped
-          event_type: mobile_app_notification_action
-          context: {}
-          event_data:
-            action: stop_parking_horn
-          trigger: event
-        continue_on_timeout: false
-        timeout:
-          hours: 0
-          minutes: 3
-          seconds: 0
-          milliseconds: 0
-      - alias: Turn off the parking camera siren
-        action: siren.turn_off
-        metadata: {}
-        data: {}
-        target:
-          entity_id: siren.parking_exit_camera_siren
   mode: restart
 - id: '1760963671925'
   alias: Disarm alarm when sun rises if everyone present is awake
@@ -15682,8 +15369,8 @@
     entity_id:
     - media_player.mass_bathroom_vpe_speaker
     attribute: is_volume_muted
-    from: 'true'
-    to: 'false'
+    from: true
+    to: false
   conditions:
   - alias: Not during an active broadcast announcement
     condition: template
@@ -16764,353 +16451,6 @@
     target:
       entity_id: media_player.mass_bathroom_vpe_speaker
   mode: restart
-- id: vibe_arc_phase_controller
-  alias: Vibe Arc - Phase Controller
-  description: 'Picks the Vibe Arc party phase from the number of people home, the
-    time and the patio noise, while the arc is enabled and not paused. It re-evaluates
-    when the arc is enabled, at 01:00, 02:00 and 03:00, and 3 minutes after the head
-    count changes or the patio gets loud: up to 2 people after 01:00 → After Party;
-    3–4 after 02:00 → Wind Down; 9+ people, or 5+ with a noisy patio → Peak Party;
-    5–8 → Late Night after 01:00, otherwise Warming Up; anyone else home → Gathering.'
-  triggers:
-  - alias: Vibe Arc enabled
-    trigger: state
-    entity_id: input_boolean.vibe_arc_enabled
-    to: 'on'
-    id: enabled
-  - alias: Number of persons in the apartment changes
-    trigger: state
-    entity_id:
-    - sensor.total_of_persons_in_the_appartment
-    id: people_change
-  - alias: Every day at 01:00
-    trigger: time
-    at: 01:00:00
-    id: time_1am
-  - alias: Every day at 02:00
-    trigger: time
-    at: 02:00:00
-    id: time_2am
-  - alias: Every day at 03:00
-    trigger: time
-    at: 03:00:00
-    id: time_3am
-  - alias: Patio sound level above -40 dB for 2 min
-    trigger: numeric_state
-    entity_id:
-    - sensor.patio_camera_sound_level
-    above: -40
-    for:
-      minutes: 2
-    id: noise_high
-  - alias: Patio camera crowd sound on for 1 min
-    trigger: state
-    entity_id: binary_sensor.patio_camera_crowd_sound
-    to: 'on'
-    for:
-      minutes: 1
-    id: crowd
-  - alias: Patio camera yell sound on for 1 min
-    trigger: state
-    entity_id: binary_sensor.patio_camera_yell_sound
-    to: 'on'
-    for:
-      minutes: 1
-    id: yell
-  conditions:
-  - alias: Vibe Arc is enabled
-    condition: state
-    entity_id: input_boolean.vibe_arc_enabled
-    state: 'on'
-  - alias: Vibe Arc is not paused
-    condition: state
-    entity_id: input_boolean.vibe_arc_paused
-    state: 'off'
-  actions:
-  - alias: If triggered by person count or noise
-    if:
-    - alias: Triggered by people_change, noise_high, crowd or yell
-      condition: trigger
-      id:
-      - people_change
-      - noise_high
-      - crowd
-      - yell
-    then:
-    - alias: Wait 3 minutes
-      delay:
-        minutes: 3
-  - alias: Compute guests, hour, late/very-late flags, noisy flag, current phase
-    variables:
-      guests: '{{ states(''sensor.total_of_persons_in_the_appartment'') | int(0) }}'
-      hour: '{{ now().hour }}'
-      is_late: '{{ hour >= 1 and hour < 6 }}'
-      is_very_late: '{{ hour >= 2 and hour < 6 }}'
-      is_noisy: '{{ states(''sensor.patio_camera_sound_level'') | float(-100) > -30
-        or is_state(''binary_sensor.patio_camera_crowd_sound'', ''on'') or is_state(''binary_sensor.patio_camera_yell_sound'',
-        ''on'') }}'
-      current_phase: '{{ states(''input_select.vibe_arc_phase'') }}'
-  - alias: Pick party phase from guest count, hour and noise
-    choose:
-    - alias: At most 2 guests from 01:00 → After Party
-      conditions:
-      - alias: At most 2 guests and 01:00–05:59
-        condition: template
-        value_template: '{{ guests <= 2 and is_late }}'
-      sequence:
-      - alias: Continue only if phase is not already After Party
-        condition: '{{ current_phase != ''After Party'' }}'
-      - alias: Set Vibe Arc phase to After Party
-        action: input_select.select_option
-        target:
-          entity_id: input_select.vibe_arc_phase
-        data:
-          option: After Party
-    - alias: 3–4 guests from 02:00 → Wind Down
-      conditions:
-      - alias: 3 or 4 guests and 02:00–05:59
-        condition: template
-        value_template: '{{ guests <= 4 and guests > 2 and is_very_late }}'
-      sequence:
-      - alias: Continue only if phase is not already Wind Down
-        condition: '{{ current_phase != ''Wind Down'' }}'
-      - alias: Set Vibe Arc phase to Wind Down
-        action: input_select.select_option
-        target:
-          entity_id: input_select.vibe_arc_phase
-        data:
-          option: Wind Down
-    - alias: 9+ guests → Peak Party
-      conditions:
-      - alias: At least 9 guests
-        condition: template
-        value_template: '{{ guests >= 9 }}'
-      sequence:
-      - alias: Continue only if phase is not already Peak Party
-        condition: '{{ current_phase != ''Peak Party'' }}'
-      - alias: Set Vibe Arc phase to Peak Party
-        action: input_select.select_option
-        target:
-          entity_id: input_select.vibe_arc_phase
-        data:
-          option: Peak Party
-    - alias: 5+ guests and noisy patio → Peak Party
-      conditions:
-      - alias: At least 5 guests and patio noisy (>-30 dB, crowd or yell)
-        condition: template
-        value_template: '{{ guests >= 5 and is_noisy }}'
-      sequence:
-      - alias: Continue only if phase is not already Peak Party
-        condition: '{{ current_phase != ''Peak Party'' }}'
-      - alias: Set Vibe Arc phase to Peak Party
-        action: input_select.select_option
-        target:
-          entity_id: input_select.vibe_arc_phase
-        data:
-          option: Peak Party
-    - alias: 5–8 guests from 01:00 → Late Night
-      conditions:
-      - alias: 5 to 8 guests and 01:00–05:59
-        condition: template
-        value_template: '{{ guests >= 5 and guests <= 8 and is_late }}'
-      sequence:
-      - alias: Continue only if phase is not already Late Night
-        condition: '{{ current_phase != ''Late Night'' }}'
-      - alias: Set Vibe Arc phase to Late Night
-        action: input_select.select_option
-        target:
-          entity_id: input_select.vibe_arc_phase
-        data:
-          option: Late Night
-    - alias: 5–8 guests → Warming Up
-      conditions:
-      - alias: 5 to 8 guests
-        condition: template
-        value_template: '{{ guests >= 5 and guests <= 8 }}'
-      sequence:
-      - alias: Continue only if phase is not already Warming Up
-        condition: '{{ current_phase != ''Warming Up'' }}'
-      - alias: Set Vibe Arc phase to Warming Up
-        action: input_select.select_option
-        target:
-          entity_id: input_select.vibe_arc_phase
-        data:
-          option: Warming Up
-    default:
-    - alias: 'Otherwise: continue only if phase not Gathering and guests > 0'
-      condition: '{{ current_phase != ''Gathering'' and guests > 0 }}'
-    - alias: Set Vibe Arc phase to Gathering
-      action: input_select.select_option
-      target:
-        entity_id: input_select.vibe_arc_phase
-      data:
-        option: Gathering
-  mode: restart
-- id: vibe_arc_phase_executor
-  alias: Vibe Arc - Phase Executor
-  description: 'When the Vibe Arc phase changes (arc enabled, phase not Off), runs
-    the matching phase script: Gathering, Warming Up, Peak Party, Late Night, Wind
-    Down or After Party.'
-  triggers:
-  - alias: Vibe Arc phase changes
-    trigger: state
-    entity_id: input_select.vibe_arc_phase
-  conditions:
-  - alias: Vibe Arc is enabled
-    condition: state
-    entity_id: input_boolean.vibe_arc_enabled
-    state: 'on'
-  - alias: 'Not: phase is Off'
-    condition: not
-    conditions:
-    - alias: Vibe Arc phase is Off
-      condition: state
-      entity_id: input_select.vibe_arc_phase
-      state: 'Off'
-  actions:
-  - alias: Run the script for the new phase
-    choose:
-    - alias: Gathering → run Gathering phase script
-      conditions:
-      - alias: Phase is Gathering
-        condition: state
-        entity_id: input_select.vibe_arc_phase
-        state: Gathering
-      sequence:
-      - alias: 'Run Vibe Arc Gathering: cozy ambiance, UV off, effects off'
-        action: script.vibe_arc_gathering
-    - alias: Warming Up → run Warming Up phase script
-      conditions:
-      - alias: Phase is Warming Up
-        condition: state
-        entity_id: input_select.vibe_arc_phase
-        state: Warming Up
-      sequence:
-      - alias: 'Run Vibe Arc Warming Up: brighten lights, warm colors, flame effects'
-        action: script.vibe_arc_warming_up
-    - alias: Peak Party → run Peak Party phase script
-      conditions:
-      - alias: Phase is Peak Party
-        condition: state
-        entity_id: input_select.vibe_arc_phase
-        state: Peak Party
-      sequence:
-      - alias: 'Run Vibe Arc Peak Party: party mode on + party ambiance'
-        action: script.vibe_arc_peak_party
-    - alias: Late Night → run Late Night phase script
-      conditions:
-      - alias: Phase is Late Night
-        condition: state
-        entity_id: input_select.vibe_arc_phase
-        state: Late Night
-      sequence:
-      - alias: 'Run Vibe Arc Late Night: acid time, psychedelic ambiance, warm trippy
-          colors'
-        action: script.vibe_arc_late_night
-    - alias: Wind Down → run Wind Down phase script
-      conditions:
-      - alias: Phase is Wind Down
-        condition: state
-        entity_id: input_select.vibe_arc_phase
-        state: Wind Down
-      sequence:
-      - alias: 'Run Vibe Arc Wind Down: modes off, cozy ambiance, dim warm lights'
-        action: script.vibe_arc_wind_down
-    - alias: After Party → run After Party phase script
-      conditions:
-      - alias: Phase is After Party
-        condition: state
-        entity_id: input_select.vibe_arc_phase
-        state: After Party
-      sequence:
-      - alias: 'Run Vibe Arc After Party: modes off + sexy ambiance'
-        action: script.vibe_arc_after_party
-  mode: restart
-- id: vibe_arc_override_detection
-  alias: Vibe Arc - Override Detection
-  description: When party mode, Kink Party or Acid Time changes while the Vibe Arc
-    is enabled and not applying a phase itself, pauses the arc and starts its 15-minute
-    override timer so the manual choice stands.
-  triggers:
-  - alias: Party mode, kink party or acid time toggle changes
-    trigger: state
-    entity_id:
-    - input_boolean.party_mode
-    - input_boolean.kink_party
-    - input_boolean.acid_time
-  conditions:
-  - alias: Vibe Arc is enabled
-    condition: state
-    entity_id: input_boolean.vibe_arc_enabled
-    state: 'on'
-  - alias: Vibe Arc is not currently acting
-    condition: state
-    entity_id: input_boolean.vibe_arc_acting
-    state: 'off'
-  actions:
-  - alias: Set Vibe Arc paused flag on
-    action: input_boolean.turn_on
-    target:
-      entity_id: input_boolean.vibe_arc_paused
-  - alias: Start 15-min Vibe Arc override timer
-    action: timer.start
-    target:
-      entity_id: timer.vibe_arc_override
-    data:
-      duration: 00:15:00
-  mode: single
-- id: vibe_arc_override_release
-  alias: Vibe Arc - Override Release
-  description: When the 15-minute Vibe Arc override timer finishes and the arc is
-    still enabled, clears the paused flag so the phase controller may act again on
-    its next trigger.
-  triggers:
-  - alias: Vibe Arc override timer finishes
-    trigger: event
-    event_type: timer.finished
-    event_data:
-      entity_id: timer.vibe_arc_override
-  conditions:
-  - alias: Vibe Arc is enabled
-    condition: state
-    entity_id: input_boolean.vibe_arc_enabled
-    state: 'on'
-  actions:
-  - alias: Clear Vibe Arc paused flag
-    action: input_boolean.turn_off
-    target:
-      entity_id: input_boolean.vibe_arc_paused
-  mode: single
-- id: vibe_arc_enable_disable
-  alias: Vibe Arc - Enable/Disable Handler
-  description: When the Vibe Arc master toggle is turned off, sets the phase select
-    to Off, clears the paused and acting flags and cancels the override timer. No
-    ambiance change is made; the current lighting and modes stay as they are.
-  triggers:
-  - alias: Vibe Arc disabled
-    trigger: state
-    entity_id: input_boolean.vibe_arc_enabled
-    to: 'off'
-    id: disabled
-  conditions: []
-  actions:
-  - alias: Set Vibe Arc phase to Off
-    action: input_select.select_option
-    target:
-      entity_id: input_select.vibe_arc_phase
-    data:
-      option: 'Off'
-  - alias: Turn off Vibe Arc paused and acting flags
-    action: input_boolean.turn_off
-    target:
-      entity_id:
-      - input_boolean.vibe_arc_paused
-      - input_boolean.vibe_arc_acting
-  - alias: Cancel Vibe Arc override timer
-    action: timer.cancel
-    target:
-      entity_id: timer.vibe_arc_override
-  mode: single
 - id: '1711648800000'
   alias: Control workshop secondary tablet screen to avoid full discharge
   description: 'Manages the workshop secondary tablet''s screen from its battery level:
@@ -18394,40 +17734,10 @@
     car. If yes, turns the parking exit floodlight on, sounds the camera siren for
     half a second and offers Maxi a button to blow the parking horn for 2 minutes.
   triggers:
-  - alias: Person at the parking exit for 30 s
-    trigger: state
-    entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
-    for:
-      hours: 0
-      minutes: 0
-      seconds: 30
-    to:
-    - 'on'
-  - alias: Person at the parking exit for 1 min
-    trigger: state
-    entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
-    for:
-      hours: 0
-      minutes: 1
-      seconds: 0
-    to:
-    - 'on'
-  - alias: Person at the parking exit for 1 min 30 s
-    trigger: state
-    entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
-    for:
-      hours: 0
-      minutes: 1
-      seconds: 30
-    to:
-    - 'on'
   - alias: Person at the parking exit for 2 min
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 2
@@ -18437,7 +17747,7 @@
   - alias: Person at the parking exit for 2 min 30 s
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 2
@@ -18447,7 +17757,7 @@
   - alias: Person at the parking exit for 3 min
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 3
@@ -18457,7 +17767,7 @@
   - alias: Person at the parking exit for 3 min 30 s
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 3
@@ -18467,7 +17777,7 @@
   - alias: Person at the parking exit for 4 min
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 4
@@ -18477,7 +17787,7 @@
   - alias: Person at the parking exit for 4 min 30 s
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 4
@@ -18487,7 +17797,7 @@
   - alias: Person at the parking exit for 5 min
     trigger: state
     entity_id:
-    - binary_sensor.parking_exit_camera_person_occupancy
+    - binary_sensor.group_parking_occupancy
     for:
       hours: 0
       minutes: 5
@@ -18503,10 +17813,6 @@
       entity_id: binary_sensor.parking_camera_car_occupancy
       state:
       - 'on'
-  - alias: Myriam is at Maxi's
-    condition: state
-    entity_id: binary_sensor.myriam_at_maxis
-    state: 'on'
   - alias: No back-yard party
     condition: switch.is_off
     target:
@@ -18920,12 +18226,13 @@
 - id: '1780853812788'
   alias: workshop tv hue dial automation
   description: 'Hue dial for the workshop lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -18934,12 +18241,13 @@
 - id: '1780854060015'
   alias: hallway hue dial automation
   description: 'Hue dial for the hallway lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -18948,12 +18256,13 @@
 - id: '1780854223357'
   alias: lounge hue dial automation
   description: 'Hue dial for the lounge lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -18962,12 +18271,13 @@
 - id: '1780854324390'
   alias: salon hue dial automation
   description: 'Hue dial for the salon lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -18976,12 +18286,13 @@
 - id: '1780854429717'
   alias: kitchen hue dial automation
   description: 'Hue dial for the kitchen lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -18990,12 +18301,13 @@
 - id: '1780854612255'
   alias: bedroom hue dial automation
   description: 'Hue dial for the bedroom lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -19004,12 +18316,13 @@
 - id: '1780855178606'
   alias: hotbox hue dial automation
   description: 'Hue dial for the hotbox lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -19450,15 +18763,18 @@
   mode: single
 - id: '1785014822588'
   alias: Open hotbox Blind in relation to AC
-  description: Whenever the hotbox blinds move, close or start closing, the hotbox
-    AC plug turns on, or the hotbox AC starts cooling, raises the hotbox blinds to
-    18% if they are open less than that and the AC plug is not off.
+  description: Whenever the hotbox blinds drop below 18%, close or start closing,
+    the hotbox AC plug turns on, or the hotbox AC starts cooling, raises the hotbox
+    blinds to 18% if they are open less than that and the AC plug is not off. Since
+    2026-12-04 the blind trigger fires once when its position drops below 18% instead
+    of on every position step while it moves.
   triggers:
-  - alias: Hotbox blind position changes
-    trigger: state
+  - alias: Hotbox blind drops below 18%
+    trigger: numeric_state
     entity_id:
     - cover.cover_hotbox_blinds
     attribute: current_position
+    below: 18
   - alias: Hotbox AC plug turns on
     trigger: state
     entity_id:
@@ -19737,10 +19053,10 @@
       entity_id:
       - light.group_hotbox_lights
   - alias: Turn on the hotbox bed tablet screen
-    action: switch.turn_on
+    action: light.turn_on
     metadata: {}
     target:
-      entity_id: switch.hotbox_hotbox_bed_tablet_screen
+      entity_id: light.kiosk_hotbox_bed_tablet_screen
     data: {}
   mode: single
 - id: '1785800985888'
@@ -20088,12 +19404,13 @@
 - id: '1788287599204'
   alias: Workshop Desk Hue Dial automation new
   description: 'Workshop table Hue dial for the workshop lights (custom blueprint):
-    button 1 toggles them (hold: toggle at 100%, 4922 K; five presses: LIFX morph
-    effect), button 2 sets 100% white at 5238 K and turns off the room''s UV lamps
-    and light effects (hold: random pastel colors; five presses: toggle the UV lamps),
-    button 3 gives random colors (hold: warm saturated colors) and button 4 dims to
-    1% (hold: 1% in warm saturated colors). Turning the dial changes brightness by
-    +10% or −15%; at full brightness it adjusts color saturation instead.'
+    button 1 toggles them (hold: 100% if they''re on but dimmed, otherwise toggle
+    at 100%, 4922 K; five presses: LIFX morph effect), button 2 sets 100% white at
+    5238 K and turns off the room''s UV lamps and light effects (hold: random pastel
+    colors; five presses: toggle the UV lamps), button 3 gives random colors (hold:
+    warm saturated colors) and button 4 dims to 1% (hold: 1% in warm saturated colors).
+    Turning the dial changes brightness by +10% or −15%; at full brightness it adjusts
+    color saturation instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -20239,12 +19556,13 @@
 - id: '1789409307118'
   alias: Hotbox top Hue dial automation
   description: 'Hotbox top Hue dial for the hotbox lights (custom blueprint): button
-    1 toggles them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect),
-    button 2 sets 100% white at 5238 K and turns off the room''s UV lamps and light
-    effects (hold: random pastel colors; five presses: toggle the UV lamps), button
-    3 gives random colors (hold: warm saturated colors) and button 4 dims to 1% (hold:
-    1% in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    1 toggles them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%,
+    4922 K; five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and
+    turns off the room''s UV lamps and light effects (hold: random pastel colors;
+    five presses: toggle the UV lamps), button 3 gives random colors (hold: warm saturated
+    colors) and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the
+    dial changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -20253,12 +19571,13 @@
 - id: '1789409655023'
   alias: Bedroom door Hue dial automation
   description: 'Bedroom door Hue dial for the bedroom lights (custom blueprint): button
-    1 toggles them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect),
-    button 2 sets 100% white at 5238 K and turns off the room''s UV lamps and light
-    effects (hold: random pastel colors; five presses: toggle the UV lamps), button
-    3 gives random colors (hold: warm saturated colors) and button 4 dims to 1% (hold:
-    1% in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    1 toggles them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%,
+    4922 K; five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and
+    turns off the room''s UV lamps and light effects (hold: random pastel colors;
+    five presses: toggle the UV lamps), button 3 gives random colors (hold: warm saturated
+    colors) and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the
+    dial changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -20267,12 +19586,13 @@
 - id: '1789409912742'
   alias: Salon Window Hue dial automation
   description: 'Salon window Hue dial for the salon lights (custom blueprint): button
-    1 toggles them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect),
-    button 2 sets 100% white at 5238 K and turns off the room''s UV lamps and light
-    effects (hold: random pastel colors; five presses: toggle the UV lamps), button
-    3 gives random colors (hold: warm saturated colors) and button 4 dims to 1% (hold:
-    1% in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    1 toggles them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%,
+    4922 K; five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and
+    turns off the room''s UV lamps and light effects (hold: random pastel colors;
+    five presses: toggle the UV lamps), button 3 gives random colors (hold: warm saturated
+    colors) and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the
+    dial changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -20696,12 +20016,12 @@
 - id: '1789843175265'
   alias: Presence Simulation — Moving Random Lights
   description: When presence simulation is turned on, the alarm is armed away or the
-    house becomes empty, and every 15 minutes as a recovery check, starts if presence
-    simulation is on, nobody is home and the alarm is armed away. It turns off the
-    12 simulation light groups, lights a random one for 5–118 minutes, then lights
-    a different one, keeps both on for 15–60 seconds and turns the first off, repeating
-    day and night. Someone arriving, the helper turning off or the alarm leaving armed
-    away stops it and turns its lights off.
+    house becomes empty, and every 15 minutes as a recovery check while those conditions
+    hold, starts if presence simulation is on, nobody is home and the alarm is armed
+    away. It turns off the 12 simulation light groups, lights a random one for 5–118
+    minutes, then lights a different one, keeps both on for 15–60 seconds and turns
+    the first off, repeating day and night. Someone arriving, the helper turning off
+    or the alarm leaving armed away stops it and turns its lights off.
   triggers:
   - alias: Presence simulation turned on
     trigger: state
@@ -20722,11 +20042,15 @@
     to: 'off'
     id: house_became_vacant
     note: Allows a start when the established aggregate occupancy sensor clears.
-  - alias: Every 15 minutes (recovery)
-    trigger: time_pattern
-    minutes: /15
+  - alias: Every 15 minutes while it should be running (recovery)
+    trigger: template
+    value_template: '{{ is_state(''input_boolean.presence_simulation'', ''on'') and
+      is_state(''binary_sensor.user_home'', ''off'') and is_state(''alarm_control_panel.home_alarm'',
+      ''armed_away'') and now().minute % 15 == 0 }}'
     id: recovery
     note: Recovers an interrupted run without allowing a second concurrent simulation.
+      Since 2026-12-04 it only fires while the simulation is on, nobody is home and
+      the alarm is armed away, instead of every 15 minutes regardless.
   conditions:
   - alias: Presence simulation is on
     condition: state
@@ -21130,12 +20454,13 @@
 - id: '1790871675188'
   alias: Entrance hue dial automation
   description: 'Hue dial for the entrance lights (custom blueprint): button 1 toggles
-    them (hold: toggle at 100%, 4922 K; five presses: LIFX morph effect), button 2
-    sets 100% white at 5238 K and turns off the room''s UV lamps and light effects
-    (hold: random pastel colors; five presses: toggle the UV lamps), button 3 gives
-    random colors (hold: warm saturated colors) and button 4 dims to 1% (hold: 1%
-    in warm saturated colors). Turning the dial changes brightness by +10% or −15%;
-    at full brightness it adjusts color saturation instead.'
+    them (hold: 100% if they''re on but dimmed, otherwise toggle at 100%, 4922 K;
+    five presses: LIFX morph effect), button 2 sets 100% white at 5238 K and turns
+    off the room''s UV lamps and light effects (hold: random pastel colors; five presses:
+    toggle the UV lamps), button 3 gives random colors (hold: warm saturated colors)
+    and button 4 dims to 1% (hold: 1% in warm saturated colors). Turning the dial
+    changes brightness by +10% or −15%; at full brightness it adjusts color saturation
+    instead.'
   use_blueprint:
     path: maxi/hue_dial_automation_blueprint.yaml
     input:
@@ -22732,15 +22057,21 @@
 - id: party_speaker_bass_cut
   alias: Party - speaker bass cut
   description: 'Between 01:00 and 08:00 while party mode is on, apply the ''Party
-    Night - Bass Cut'' Music Assistant DSP preset to every WiiM speaker; clear it
-    back to MA''s default as soon as either stops being true. The window and the party
-    flag are combined into binary_sensor.party_night_bass_cut (template helper over
-    binary_sensor.bass_cut_hours, a Times of Day helper) so this automation fires
-    on one clean edge instead of re-writing DSP on every clock boundary. Music Assistant
-    has no Home Assistant action for DSP presets, hence the music_assistant_dsp_*
-    rest_commands. DSP in MA is per-player, never on the group player: all seven WiiMs
-    are covered in one pass so any grouping of them stays uniform - members with differing
-    DSP get split into separate output encodes and drift out of sync (MA support #4422).'
+    Night - Bass Cut'' Music Assistant DSP preset to the Hallway, Hotbox, Kitchen,
+    Patio and Workshop WiiMs; clear it back to MA''s default as soon as either stops
+    being true. Salon and Lounge are handled by automation.salon_lounge_speaker_bass_cut,
+    whose sensor covers this same party-night window plus their own 04:00-12:00 hours:
+    during a party night all seven WiiMs still get the cut, and Salon and Lounge keep
+    it past 08:00 until noon. Each speaker is driven by exactly one automation, so
+    08:00 here never clears a speaker the other one still wants cut. The window and
+    the party flag are combined into binary_sensor.party_night_bass_cut (template
+    helper over binary_sensor.bass_cut_hours, a Times of Day helper) so this automation
+    fires on one clean edge instead of re-writing DSP on every clock boundary. Music
+    Assistant has no Home Assistant action for DSP presets, hence the music_assistant_dsp_*
+    rest_commands. DSP in MA is per player, never on the group player; when members
+    of the Home Group (an MA sync group over AirPlay) differ, MA sends each DSP config
+    its own output stream, which sync groups support (the drift in MA support #4422
+    is about universal groups, which have no sync).'
   triggers:
   - trigger: state
     entity_id: binary_sensor.party_night_bass_cut
@@ -22783,9 +22114,7 @@
     - wiim_uuid:FF98F09C-5A18-AC88-56B0-A081FF98F09C
     - wiim_uuid:FF98F09C-4CA0-1AAE-BD2E-647EFF98F09C
     - wiim_uuid:FF98F09C-47C0-B536-7035-80E0FF98F09C
-    - wiim_uuid:FF98F09C-E6F5-5A4E-2C25-C2A6FF98F09C
     - wiim_uuid:FF98F09C-CB5B-67D0-4531-D6F5FF98F09C
-    - wiim_uuid:FF98F09C-1A03-C419-A8D0-D032FF98F09C
     - wiim_uuid:FF98F09C-301A-C812-7C39-69F8FF98F09C
 - id: '1793757841787'
   alias: Refresh the STM bus arrivals while they are on screen
@@ -22812,7 +22141,7 @@
     - sensor.kiosk_workshop_wall_tablet_current_page
     - sensor.kiosk_hallway_wall_tablet_current_page
     - sensor.kiosk_kitchen_tablet_current_page
-    - sensor.kiosk_salon_tablet_current_page
+    - sensor.kiosk_salon_desktop_tablet_current_page
     - sensor.kiosk_bedroom_tablet_current_page
     to:
     id: page
@@ -22827,7 +22156,7 @@
       if trigger.id == 'page' -%}\n  {{ (trigger.to_state.state if trigger.to_state
       else '') is search(pages) }}\n{%- else -%}\n  {{ is_state('input_boolean.party_mode',
       'on')\n     or ['sensor.kiosk_workshop_wall_tablet_current_page', 'sensor.kiosk_hallway_wall_tablet_current_page',\n
-      \        'sensor.kiosk_kitchen_tablet_current_page', 'sensor.kiosk_salon_tablet_current_page',\n
+      \        'sensor.kiosk_kitchen_tablet_current_page', 'sensor.kiosk_salon_desktop_tablet_current_page',\n
       \        'sensor.kiosk_bedroom_tablet_current_page'] | map('states') | select('search',
       pages) | list | count > 0 }}\n{%- endif -%}"
   actions:
@@ -23085,10 +22414,10 @@
     id: workshop_wall_tablet
   - alias: Salon tablet on the trip page for 10 minutes
     trigger: template
-    value_template: '{{ ''/tablets-subviews/subview-trip'' in states(''sensor.kiosk_salon_tablet_current_page'')
-      and now() - ([states.sensor.kiosk_salon_tablet_current_page.last_changed, states.sensor.transit_trip.last_updated]
-      | max) >= timedelta(minutes=10) }}'
-    id: salon_tablet
+    value_template: '{{ ''/tablets-subviews/subview-trip'' in states(''sensor.kiosk_salon_desktop_tablet_current_page'')
+      and now() - ([states.sensor.kiosk_salon_desktop_tablet_current_page.last_changed,
+      states.sensor.transit_trip.last_updated] | max) >= timedelta(minutes=10) }}'
+    id: salon_desktop_tablet
   - alias: Bedroom tablet on the trip page for 10 minutes
     trigger: template
     value_template: '{{ ''/tablets-subviews/subview-trip'' in states(''sensor.kiosk_bedroom_tablet_current_page'')
@@ -23803,3 +23132,185 @@
       - siren.front_doorbell_camera_siren
       - siren.front_window_camera_siren
   mode: single
+- id: '1796324260995'
+  alias: Frigate Parking Notifications
+  description: 'Frigate notifications for theparking cameras (SgtBatten blueprint,
+    local instant zone alerts fork): the moment Frigate sees a person or a package
+    enter one of the zones, sends Maxi''s phone a sticky red security notification
+    (''Parking Presence Detected'') with a thumbnail of what it saw and buttons to
+    view the clip, view the live stream or blare the front horn. One notification
+    per Frigate review, 5 s cooldown; it runs even while Maxi sleeps.'
+  use_blueprint:
+    path: SgtBatten/Stable_instant.yaml
+    input:
+      presence_filter:
+      - ''
+      camera:
+      - camera.parking_camera
+      - camera.parking_exit_camera
+      notify_device: 351e8ae8a89482b8a4b05785f651bf91
+      title: Parking Presence Detected
+      message: '{{ label }} detected - {{ camera_name }} at {{event[''after''][''start_time'']|timestamp_custom(''%H:%M'')}}'
+      update_sub_label: false
+      subtitle: '{{ camera_name }}  presence triggered'
+      critical: 'false'
+      tts: false
+      tts_helper: input_text.frigate_alerted_ids
+      video: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/event_preview.gif?format=ts'
+      attachment_2: '{{base_url}}/api/frigate{{client_id}}/notifications/{{review_id}}/review_preview.gif'
+      final_update: true
+      color: '#f44336'
+      icon: mdi:cctv
+      sticky: true
+      channel: security_alerts_notifications
+      url_1: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/{{camera}}/clip.mp4'
+      button_2: View Stream
+      url_2: '{{base_url}}/api/camera_proxy_stream/camera.{{trigger.payload_json[''after''][''camera'']
+        | lower | replace(''-'',''_'')}}?token={{state_attr( ''camera.'' ~ camera,
+        ''access_token'')}}'
+      cooldown: 5
+      attachment: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/snapshot.jpg?bbox=1'
+      alert_once: true
+      labels:
+      - person
+      review_severity:
+      - alert
+      - detection
+      sound: default
+      custom_action_manual:
+      - action: switch.turn_on
+        metadata: {}
+        data: {}
+        target:
+          entity_id: switch.plug_parking_horn
+      button_3: Blare the Parking horn
+      url_3: custom-{{ this.entity_id }}
+      zones:
+      - parking_camera_parking_zone
+      - parking_zone
+      zone_filter: true
+      master_condition: []
+      loiter_timer: 20
+      custom_filter: 'true'
+      zone_order_enforced: false
+      state_filter: true
+      state_entity: binary_sensor.parking_exit_camera_car_occupancy
+      state_filter_states:
+      - 'on'
+- id: '1796324447603'
+  alias: Frigate Back Doors Notifications
+  description: 'Frigate notifications for the back door, cameras (SgtBatten blueprint,
+    local instant zone alerts fork): the moment Frigate sees a person enter the back
+    zones, sends Maxi''s phone a sticky red security notification (''Back Door Presence
+    Detected'') with a thumbnail of what it saw and buttons to view the clip, view
+    the live stream or blare the Back horn. One notification per Frigate review, 5
+    s cooldown; it runs even while Maxi sleeps.'
+  use_blueprint:
+    path: SgtBatten/Stable_instant.yaml
+    input:
+      presence_filter:
+      - ''
+      camera:
+      - camera.back_door_camera
+      notify_device: 351e8ae8a89482b8a4b05785f651bf91
+      title: Back Door Presence Detected
+      message: '{{ label }} detected - {{ camera_name }} at {{event[''after''][''start_time'']|timestamp_custom(''%H:%M'')}}'
+      update_sub_label: false
+      subtitle: '{{ camera_name }}  presence triggered'
+      critical: 'false'
+      tts: false
+      tts_helper: input_text.frigate_alerted_ids
+      video: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/event_preview.gif?format=ts'
+      attachment_2: '{{base_url}}/api/frigate{{client_id}}/notifications/{{review_id}}/review_preview.gif'
+      final_update: true
+      color: '#f44336'
+      icon: mdi:cctv
+      sticky: true
+      channel: security_alerts_notifications
+      url_1: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/{{camera}}/clip.mp4'
+      button_2: View Stream
+      url_2: '{{base_url}}/api/camera_proxy_stream/camera.{{trigger.payload_json[''after''][''camera'']
+        | lower | replace(''-'',''_'')}}?token={{state_attr( ''camera.'' ~ camera,
+        ''access_token'')}}'
+      cooldown: 5
+      attachment: '{{base_url}}/api/frigate{{client_id}}/notifications/{{id}}/snapshot.jpg?bbox=1'
+      alert_once: false
+      labels:
+      - person
+      - package
+      review_severity:
+      - alert
+      - detection
+      sound: default
+      custom_action_manual:
+      - action: switch.turn_on
+        metadata: {}
+        data: {}
+        target:
+          entity_id:
+          - switch.plug_back_door_horn
+      button_3: Blare the Back horn
+      url_3: custom-{{ this.entity_id }}
+      zones:
+      - back_entrance_presence
+      zone_filter: true
+      master_condition: []
+      loiter_timer: 20
+      custom_filter: 'true'
+      zone_order_enforced: false
+      base_url: https://hass.purgatoire.ca
+- id: salon_lounge_speaker_bass_cut
+  alias: Salon & Lounge - speaker bass cut
+  description: 'Cuts the bass on the Salon and Lounge WiiM speakers every day from
+    04:00 to 12:00, and during the party-night bass cut (party mode on, 01:00-08:00),
+    by applying the ''Party Night - Bass Cut'' Music Assistant DSP preset; clears
+    it back to MA''s default when neither applies. Volume is not limited. The trigger
+    is binary_sensor.salon_lounge_bass_cut, an any-on group of binary_sensor.salon_lounge_bass_cut_hours
+    (Times of Day helper, 04:00-12:00) and binary_sensor.party_night_bass_cut, so
+    the two speakers are written only on a real edge: after a party night they keep
+    the cut across 08:00, and at 04:00 they are not rewritten when already cut. automation.party_speaker_bass_cut
+    handles the other five WiiMs. Salon and Lounge are in the Home Group (an MA sync
+    group over AirPlay); while only they have the cut, MA sends them their own DSP
+    output, which sync groups support (the drift in MA support #4422 is about universal
+    groups, which have no sync).'
+  triggers:
+  - trigger: state
+    entity_id: binary_sensor.salon_lounge_bass_cut
+    to: 'on'
+    note: 'to: only, no from: - a change that passes through unavailable still fires.'
+  - trigger: state
+    entity_id: binary_sensor.salon_lounge_bass_cut
+    to: 'off'
+  actions:
+  - if:
+    - condition: state
+      entity_id: binary_sensor.salon_lounge_bass_cut
+      state: 'on'
+    then:
+    - repeat:
+        for_each: '{{ speakers }}'
+        sequence:
+        - action: rest_command.music_assistant_dsp_apply_preset
+          data:
+            player_id: '{{ repeat.item }}'
+            preset_id: '{{ bass_cut_preset_id }}'
+      note: Same preset as the party bass cut, so during a party night all seven WiiMs
+        share one DSP config and one output stream.
+    else:
+    - repeat:
+        for_each: '{{ speakers }}'
+        sequence:
+        - action: rest_command.music_assistant_dsp_reset
+          data:
+            player_id: '{{ repeat.item }}'
+    note: The sensor is read once, outside the loop, so both speakers end the run
+      on the same DSP. Branching on its current state rather than which trigger fired
+      means any re-run converges, including after a restart; both rest_commands are
+      idempotent.
+  mode: queued
+  max: 3
+  variables:
+    bass_cut_preset_id: rnwoczsz
+    speakers:
+    - wiim_uuid:FF98F09C-1A03-C419-A8D0-D032FF98F09C
+    - wiim_uuid:FF98F09C-E6F5-5A4E-2C25-C2A6FF98F09C
