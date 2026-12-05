@@ -157,7 +157,12 @@ triggers:
   subtype: button_3
   trigger: device
   id: button_3_triple_press
-conditions: []
+conditions:
+- alias: Ignore the dial's repeated button 1 hold reports (one every 0.8 s while held)
+  condition: template
+  value_template: >-
+    {%- set a = trigger.event.data.get('args') if trigger.event is defined else none -%}
+    {{ trigger.id != 'button_1_hold' or ((a.get('duration', 0) if a is mapping else 0) | int(0)) < 16 }}
 actions:
 - choose:
   - conditions:
@@ -176,34 +181,36 @@ actions:
       id:
       - button_1_hold
     sequence:
-    - action: light.toggle
-      metadata: {}
-      data:
-        transition: 2
-        brightness_pct: 100
-        color_temp_kelvin: 4922
-      target:
+    - alias: On but dimmed -> 100%, otherwise toggle at 100%, 4922 K
+      if:
+      - alias: Lights are on
+        condition: state
         entity_id: !input target_light
-    - choose:
-      - conditions: []
-        sequence: []
-      - conditions:
-        - condition: state
+        state: 'on'
+      - alias: Below full brightness (250 of 255)
+        condition: numeric_state
+        entity_id: !input target_light
+        attribute: brightness
+        below: 250
+      then:
+      - alias: Bring them to 100%
+        action: light.turn_on
+        metadata: {}
+        data:
+          transition: 1
+          brightness_pct: 100
+        target:
           entity_id: !input target_light
-          attribute: brightness
-          state: ''
-        - condition: numeric_state
+      else:
+      - alias: Toggle at 100%, 4922 K
+        action: light.toggle
+        metadata: {}
+        data:
+          transition: 2
+          brightness_pct: 100
+          color_temp_kelvin: 4922
+        target:
           entity_id: !input target_light
-          attribute: brightness
-          below: 99
-        sequence:
-        - action: light.turn_on
-          metadata: {}
-          data:
-            transition: 1
-            brightness_pct: 100
-          target:
-            entity_id: !input target_light
   - conditions:
     - condition: trigger
       id:
