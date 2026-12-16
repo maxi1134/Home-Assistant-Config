@@ -6512,6 +6512,7 @@
     target:
       entity_id: media_player.mass_hotbox_wiim_speaker
     data: {}
+    continue_on_error: true
   - alias: Close hotbox blinds and bed door
     action: cover.close_cover
     metadata: {}
@@ -6520,6 +6521,7 @@
       entity_id:
       - cover.cover_hotbox_blinds
     enabled: true
+    continue_on_error: true
   - alias: Fade out hotbox lights and screens over 10 s
     action: light.turn_off
     metadata: {}
@@ -6531,6 +6533,7 @@
       - light.group_hotbox_lights
       - light.server_assistant_screen
       - light.seeed_studio_heartbeat_sensor_seeed_mr60bha2_rgb_light
+    continue_on_error: true
   - alias: Turn off both hotbox tablet screens
     action: homeassistant.turn_off
     metadata: {}
@@ -6539,12 +6542,14 @@
       - light.hotbox_desktop_tablet_screen
       - light.kiosk_hotbox_bed_tablet_screen
     data: {}
+    continue_on_error: true
   - alias: Turn off the hotbox Roku
     action: remote.turn_off
     metadata: {}
     data: {}
     target:
       entity_id: remote.hotbox_roku
+    continue_on_error: true
   - alias: Turn off both hotbox tablet screens again
     action: homeassistant.turn_off
     metadata: {}
@@ -6553,6 +6558,7 @@
       - light.hotbox_desktop_tablet_screen
       - light.kiosk_hotbox_bed_tablet_screen
     data: {}
+    continue_on_error: true
   mode: single
 - id: '1740690697244'
   alias: Control brightness of Front door Phone to avoid discharge
@@ -23194,9 +23200,9 @@
       custom_filter: 'true'
       zone_order_enforced: false
       state_filter: true
-      state_entity: binary_sensor.parking_exit_camera_car_occupancy
+      state_entity: sensor.parking_camera_myriam_s_car_object_classification
       state_filter_states:
-      - 'on'
+      - Present
 - id: '1796324447603'
   alias: Frigate Back Doors Notifications
   description: 'Frigate notifications for the back door, cameras (SgtBatten blueprint,
@@ -23314,3 +23320,34 @@
     speakers:
     - wiim_uuid:FF98F09C-1A03-C419-A8D0-D032FF98F09C
     - wiim_uuid:FF98F09C-E6F5-5A4E-2C25-C2A6FF98F09C
+- id: '1797174044899'
+  alias: Auto-update Kiosk Satellite tablets
+  description: Every night at 03:30, installs any pending Kiosk Satellite app update
+    on the tablets whose update entity carries the "Kiosk Silent Update" label, one
+    tablet every 30 seconds. Only label tablets that install without Android's confirm
+    screen (Android 12+ after one confirmed in-app update, or Kiosk Satellite set
+    as device owner), so no confirm dialog pops up at night.
+  triggers:
+  - trigger: time
+    at: 03:30:00
+  conditions:
+  - alias: At least one labelled tablet has an update waiting
+    condition: template
+    value_template: '{{ pending | count > 0 }}'
+  actions:
+  - alias: Install the update on each tablet, 30 s apart
+    repeat:
+      for_each: '{{ pending }}'
+      sequence:
+      - alias: Install the latest Kiosk Satellite release
+        action: update.install
+        target:
+          entity_id: '{{ repeat.item }}'
+        continue_on_error: true
+      - alias: Stagger the next tablet
+        delay: 00:00:30
+  variables:
+    pending: '{{ label_entities(''kiosk_silent_update'') | select(''match'', ''update[.]'')
+      | select(''is_state'', ''on'') | reject(''is_state_attr'', ''in_progress'',
+      true) | list }}'
+  mode: single
