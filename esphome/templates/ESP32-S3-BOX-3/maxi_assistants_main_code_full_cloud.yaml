@@ -40,8 +40,11 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2026.9.0  # validated on ESPHome 2026.9.1 with esphome-audio-stack v2026.9.2
-                         # + the intercom v2026.9.2 speaker fork
+  # Same platform as the fleet template (maxi_assistants_main_code.yaml), which
+  # was validated on ESPHome 2026.12.1 (ESP-IDF 5.5.6) with esphome-audio-stack
+  # v2026.12.1 + 2ffccc6 (2026-12-18). This cloud variant was config-checked
+  # against 2026.12.1, not flashed. The stack needs >= 2026.12.0.
+  min_version: 2026.12.1
   name_add_mac_suffix: false
   on_boot:
     - priority: 600
@@ -61,16 +64,24 @@ esphome:
         - script.execute: apply_speaker_gain
 
 external_components:
-  # Audio backend (esp_audio_stack + esp_aec) lives in the dedicated
-  # esphome-audio-stack repo since 2026.7.0; v2026.9.2 is the newest release
-  # on the stable esp_codec_dev 1.x line (library versions pinned under
-  # esp32: framework: components:).
-  - source: github://n-IA-hane/esphome-audio-stack@v2026.9.2
+  # The audio backend lives in the dedicated esphome-audio-stack repo, pinned to
+  # a commit so a rebuild can't pick up a moved tag: v2026.12.1 plus three dev
+  # commits (88a8394 volume curve, 6c1bb08 docs, 2ffccc6 "Let the speaker finish
+  # while silent DMA keeps the microphone clock running"). Without 2ffccc6, 12.1
+  # can keep the speaker busy after a reply on boxes like these (always-on mic +
+  # hardware reference), and the turn logic waits on is_announcing. Move to the
+  # next release that contains it. Needs ESPHome >= 2026.12.0. It pins its own
+  # IDF libraries (esp_codec_dev 2.0.0-beta5, esp_audio_effects 1.4.6, esp-sr
+  # 2.6.2 + esp-dl 3.3.13).
+  # Not used: the stack's experimental two-mic wake_filter. On the Hotbox box
+  # (2026-12-18, calibrated, Mic Gain 0 dB as it requires) 'Okay Nabu' during a
+  # reply was caught less often than with plain AEC. Retry in a later release.
+  # The esphome-intercom 'speaker' fork is gone: it was a copy of ESPHome
+  # 2026.9.1's speaker code (retired by intercom in 2026.11.0), and its only
+  # option, pause_releases_pipeline, never applied here (it acts on a separate
+  # media pipeline; this media player has only the announcement pipeline).
+  - source: github://n-IA-hane/esphome-audio-stack@2ffccc6b7073b0e9048e49ab8cbf3cdb7ac65d0d
     components: [esp_audio_stack, esp_aec]
-  # The speaker/media_player fork (pause_releases_pipeline) still ships with
-  # esphome-intercom; v2026.9.2 = ESPHome 2026.9.1 core + that patch.
-  - source: github://n-IA-hane/esphome-intercom@v2026.9.2
-    components: [speaker]
 
 
 esp32:
@@ -79,6 +90,13 @@ esp32:
   cpu_frequency: 240MHz
   framework:
     type: esp-idf
+    # Pinned to ESP-IDF 5.5.6 (allowed; ESPHome logs a not-recommended notice).
+    # ESPHome 2026.12 defaults to IDF 6.1.1 (picolibc), but the first IDF 6.1.1
+    # build of the fleet template failed on the builder (2026-12-18; the compiler
+    # output isn't visible from Home Assistant). The boxes were validated on
+    # IDF 5.5; audio-stack 2026.12 supports IDF 5 and 6. Retry 6.x on one box
+    # with the builder log open.
+    version: 5.5.6
     sdkconfig_options:
       CONFIG_ESP32S3_DEFAULT_CPU_FREQ_240: "y"
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
@@ -95,24 +113,14 @@ esp32:
       CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP: "y"
       CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM: "y"
       CONFIG_MDNS_MEMORY_ALLOC_SPIRAM: "y"
-    # Exact pins for the audio libraries esphome-audio-stack v2026.9.2 only
-    # declares as caret ranges. YAML-declared components override a
-    # component's own refs, so a fleet rebuild can't silently pick up
-    # unreviewed codec/AEC code. These are the versions audited + compiled
-    # on 2026-10-14: esp_codec_dev 1.6.2 keeps the ES7210 TDM driver and the
-    # I2S/TDM data interface byte-identical to the hardware-validated 1.5.10
-    # (ES8311 register writes incl. reg 0x32 unchanged). Do NOT move to
-    # esp_codec_dev 2.0.0-beta (audio-stack >= v2026.10.0) without a hardware
-    # duplex/AEC test: 2.x takes over I2S bring-up and TDM slot mapping.
-    # The builder logs "IDF component ... version conflict ^x replaced by y"
-    # for each entry below — that is the override working, not an error.
-    components:
-      - name: espressif/esp_codec_dev
-        ref: 1.6.2
-      - name: espressif/esp_audio_effects
-        ref: 1.4.3
-      - name: espressif/esp-sr
-        ref: 2.6.0
+      # ESPHome sizes the socket pool from what components reserve; without the
+      # captive portal that drops from 15 to 10. Keep the old headroom (see the
+      # note below on starved TTS connections during barge-in churn).
+      CONFIG_LWIP_MAX_SOCKETS: "16"
+    # No IDF component pins here: esphome-audio-stack pins its own audio
+    # libraries exactly. Don't bring back an esp_codec_dev 1.x override; the
+    # stack uses the codec_dev 2.x API (duplex/AEC hardware-tested on the
+    # hallway box 2026-12-01 and the Hotbox box 2026-12-18).
 
 psram:
   mode: octal
@@ -178,14 +186,14 @@ wifi:
   # Modem-sleep (the ESP32 default) adds tens of ms of jitter per packet,
   # straight onto wake->STT and TTS latency. Keep the radio awake.
   power_save_mode: NONE
-
-  ap:
+  # No fallback hotspot (removed 2026-12-19, as on the fleet template): it was an
+  # open AP, and since ESPHome 2026.11 it would come up 90 s into any Wi-Fi
+  # outage. Without it the box keeps retrying and reboots after wifi's
+  # reboot_timeout (15 min). Re-provision over USB if the credentials change.
   on_connect:
     - script.execute: draw_display
   on_disconnect:
     - script.execute: draw_display
-
-captive_portal:
 
 button:
   - platform: factory_reset
@@ -361,7 +369,7 @@ i2c_device:
 esp_aec:
   id: aec_processor
   sample_rate: 16000
-  filter_length: 4
+  filter_length: 4  # never 6: esphome-audio-stack#18 (audio task stall, heap corruption)
   mode: sr_low_cost
 
 # Full-duplex audio for the ESP32-S3-Box-3 in hardware-codec mode:
@@ -382,12 +390,17 @@ esp_audio_stack:
   bits_per_sample: 16
   # Do NOT set dma_frame_num here: shrinking the DMA backlog below the auto
   # sizing (~10 ms/descriptor) causes audible TX underruns on this device.
+  # audio-stack 2026.11.0 dropped the dma_desc_num default of 6: unset, playback
+  # (TX) would run on 2 DMA blocks refilled from a staging queue. Keep the 6
+  # these boxes were validated with, given their underrun history.
+  dma_desc_num: 6
   correct_dc_offset: true
   processor_id: aec_processor
   # ── TDM hardware AEC reference (slot map measured on the S3-Box-3) ──
   # ES7210 MIC numbering is NOT 1:1 with TDM slot order; the slots carry
   # MIC1, MIC3, MIC2, MIC4. The board loops the ES8311 DAC output back into
-  # MIC3, which lands on TDM slot 1.
+  # MIC3, which lands on TDM slot 1. Re-checked under esp_codec_dev 2.x on the
+  # fleet (2026-12-01 and 2026-12-18): unchanged.
   codec:
     i2c_id: i2c_bus
     input:
@@ -428,10 +441,9 @@ media_player:
   - platform: speaker
     name: None
     id: speaker_media_player
-    # From the esphome-intercom 'speaker' fork: HA media pause RELEASES the
-    # media pipeline (instead of parking it half-owned) so TTS and timer
-    # alarms can take the speaker graph while a stream is paused.
-    pause_releases_pipeline: true
+    # ESPHome's own speaker media player (the intercom fork's
+    # pause_releases_pipeline is gone; with only the announcement pipeline this
+    # player never offers pause to Home Assistant anyway).
     volume_min: 0.8
     volume_max: 1.0
     announcement_pipeline:
@@ -451,7 +463,7 @@ media_player:
       - if:
           condition:
             and:
-              - microphone.is_capturing:
+              - microphone.is_capturing: box_mic
               - lambda: return id(wake_word_engine_location).current_option() == "In Home Assistant";
           then:
             - script.execute: stop_wake_word
@@ -694,48 +706,64 @@ voice_assistant:
           # in STREAMING_RESPONSE for up to ~1 s — a start issued too early is
           # silently swallowed. Do NOT gate on speaker.is_playing (a paused
           # speaker wrapper can keep it latched for seconds).
+          # Also stop waiting once pending_wake_restart is cleared: since ESPHome
+          # 2026.12 the media_player.on_idle wedge-recovery path can reopen the
+          # turn first (on_listening clears the flag). Without this the fast path
+          # waited 6 s on the new turn's own VA activity, then painted the error
+          # page over a live listening turn (fleet template, Hotbox test 2026-12-18).
           - wait_until:
               condition:
-                and:
-                  - not:
-                      media_player.is_announcing:
-                  - not:
-                      voice_assistant.is_running:
+                or:
+                  - lambda: 'return id(pending_wake_restart).empty();'
+                  - and:
+                      - not:
+                          media_player.is_announcing:
+                      - not:
+                          voice_assistant.is_running:
               timeout: 6s
           - if:
               condition:
-                and:
-                  - not:
-                      media_player.is_announcing:
-                  - not:
-                      voice_assistant.is_running:
+                lambda: 'return id(pending_wake_restart).empty();'
               then:
-                - voice_assistant.start:
-                    wake_word: !lambda return id(pending_wake_restart);
-                - lambda: id(pending_wake_restart).clear();
+                - logger.log:
+                    tag: barge
+                    level: INFO
+                    format: "fast-path restart: another path already reopened the turn"
               else:
-                # Restart impossible — almost always a wedged TTS fetch (the
-                # HTTP reader blocks unabortably for ~30 s and holds VA
-                # hostage). Show the busy page instead of a fake listening
-                # screen; media_player.on_idle recovers when the reader dies.
-                # Deliberately KEEP pending_wake_restart: the wedge-recovery
-                # block in media_player.on_idle honors it (if still fresh) the
-                # moment the dead stream releases the pipeline. on_listening
-                # clears it on any turn start.
-                - lambda: id(voice_assistant_phase) = ${voice_assist_error_phase_id};
-                - script.execute: draw_display
                 - if:
                     condition:
-                      not:
-                        voice_assistant.is_running:
+                      and:
+                        - not:
+                            media_player.is_announcing:
+                        - not:
+                            voice_assistant.is_running:
                     then:
-                      - logger.log:
-                          tag: va
-                          level: WARN
-                          format: "barge-in restart abandoned — media_player stuck in ANNOUNCING (blocked HTTP reader). Wake again once the stream errors out."
-                      - lambda: |-
-                          id(box_speaker).set_pause_state(true);
-                          id(audio_stack).stop_speaker();
+                      - voice_assistant.start:
+                          wake_word: !lambda return id(pending_wake_restart);
+                      - lambda: id(pending_wake_restart).clear();
+                    else:
+                      # Restart impossible — almost always a wedged TTS fetch (the
+                      # HTTP reader blocks unabortably for ~30 s and holds VA
+                      # hostage). Show the busy page instead of a fake listening
+                      # screen; media_player.on_idle recovers when the reader dies.
+                      # Deliberately KEEP pending_wake_restart: the wedge-recovery
+                      # block in media_player.on_idle honors it (if still fresh) the
+                      # moment the dead stream releases the pipeline. on_listening
+                      # clears it on any turn start.
+                      - lambda: id(voice_assistant_phase) = ${voice_assist_error_phase_id};
+                      - script.execute: draw_display
+                      - if:
+                          condition:
+                            not:
+                              voice_assistant.is_running:
+                          then:
+                            - logger.log:
+                                tag: va
+                                level: WARN
+                                format: "barge-in restart abandoned — media_player stuck in ANNOUNCING (blocked HTTP reader). Wake again once the stream errors out."
+                            - lambda: |-
+                                id(box_speaker).set_pause_state(true);
+                                id(audio_stack).stop_speaker();
         else:
           # ── NORMAL TURN END ──────────────────────────────────────────────
           # Wait a short amount of time to see if an announcement starts
@@ -1209,8 +1237,12 @@ script:
     max_runs: 2
     then:
       - lambda: |-
+          // The audio stack opens the codec (and writes its volume) on its own
+          // task. Until it runs, reg 0x32 may still hold the power-on value or
+          // change under us, so skip; the 5 s interval re-applies once it runs.
+          if (!id(audio_stack).is_running()) return;
           float db = id(speaker_gain).state;
-          if (isnan(db)) db = 6.0f;
+          if (std::isnan(db)) db = 6.0f;
           db = std::max(0.0f, std::min(12.0f, db));
           const int delta = (int) lroundf(db * 2.0f);
           uint8_t reg = 0;
@@ -1254,6 +1286,10 @@ number:
       name: Mic Gain
       min_value: -20
       max_value: 30
+      # Since audio-stack 2026.10, positive Mic Gain is a constant boost (2026.9.2
+      # ran it through Espressif's level control), so the old +20/+21 dB clips
+      # loud speech. +12 dB is the fleet standard since the 2026.12 rollout (set
+      # on each box after flashing; a saved value wins over initial_value).
   # Hardware output boost on the ES8311 DAC (+32 dB of headroom above 0 dB).
   # A separate stage from media volume and Master Volume — the amp's trim
   # knob. Much above ~7 dB clips full-scale TTS peaks; back off if harsh.
@@ -1301,11 +1337,11 @@ switch:
     restore_mode: RESTORE_DEFAULT_OFF
     entity_category: config
     on_turn_off:
-      - microphone.unmute:
+      - microphone.unmute: box_mic
       - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
       - script.execute: draw_display
     on_turn_on:
-      - microphone.mute:
+      - microphone.mute: box_mic
       - lambda: id(voice_assistant_phase) = ${voice_assist_muted_phase_id};
       - script.execute: draw_display
   - platform: template
