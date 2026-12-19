@@ -40,7 +40,11 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2026.9.0  # esphome-audio-stack v2026.10.x requires ESPHome 2026.9+
+  # Same platform as the Box-3 fleet, which was validated on ESPHome 2026.12.1
+  # (ESP-IDF 5.5.6) with esphome-audio-stack v2026.12.1 + 2ffccc6 (2026-12-18).
+  # This OG-box template was config-checked against 2026.12.1, not flashed.
+  # The stack needs ESPHome >= 2026.12.0.
+  min_version: 2026.12.1
   name_add_mac_suffix: true
   on_boot:
     - priority: 600
@@ -63,7 +67,13 @@ external_components:
   # Full-duplex I2S + acoustic echo cancellation: the audio backend of
   # esphome-intercom, maintained in its own repo since 2026.7. The AEC is what
   # lets micro_wake_word hear "Stop" over the Box's own speaker.
-  - source: github://n-IA-hane/esphome-audio-stack@v2026.10.2
+  # Pinned to a commit, as on the Box-3 fleet: v2026.12.1 plus three dev
+  # commits (88a8394 volume curve, 6c1bb08 docs, 2ffccc6 "Let the speaker finish
+  # while silent DMA keeps the microphone clock running"). Without 2ffccc6, 12.1
+  # can keep the speaker busy after a reply on boxes with an always-on mic and a
+  # hardware reference, and on_end waits on is_announcing. Move to the next
+  # release that contains it. The stack pins its own IDF libraries.
+  - source: github://n-IA-hane/esphome-audio-stack@2ffccc6b7073b0e9048e49ab8cbf3cdb7ac65d0d
     components: [esp_audio_stack, esp_aec]
 
 esp32:
@@ -72,6 +82,13 @@ esp32:
   cpu_frequency: 240MHz
   framework:
     type: esp-idf
+    # Pinned to ESP-IDF 5.5.6 (allowed; ESPHome logs a not-recommended notice).
+    # ESPHome 2026.12 defaults to IDF 6.1.1 (picolibc), but the first IDF 6.1.1
+    # build of the fleet template failed on the builder (2026-12-18; the compiler
+    # output isn't visible from Home Assistant). The boxes were validated on
+    # IDF 5.5; audio-stack 2026.12 supports IDF 5 and 6. Retry 6.x on one box
+    # with the builder log open.
+    version: 5.5.6
     sdkconfig_options:
       CONFIG_ESP32S3_DEFAULT_CPU_FREQ_240: "y"
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
@@ -115,6 +132,9 @@ logger:
   hardware_uart: USB_SERIAL_JTAG
 
 wifi:
+  # The hotspot stays on this template (the Box-3 fleet dropped its own): there
+  # are no Wi-Fi credentials in this YAML, so the AP + captive portal is how the
+  # box joins a network, and how it gets re-provisioned if the network changes.
   ap:
 captive_portal:
 
@@ -199,7 +219,7 @@ i2c_device:
 esp_aec:
   id: aec_processor
   sample_rate: 16000
-  filter_length: 4
+  filter_length: 4  # never 6: esphome-audio-stack#18 (audio task stall, heap corruption)
   mode: sr_low_cost
 
 # Full-duplex 4-slot TDM bus in codec mode, as on the Box-3 fleet: esp_codec_dev
@@ -220,6 +240,10 @@ esp_audio_stack:
   output_sample_rate: 16000
   slot_bit_width: 16  # TDM: 16-bit slots x4
   bits_per_sample: 16
+  # audio-stack 2026.11.0 dropped the dma_desc_num default of 6: unset, playback
+  # (TX) would run on 2 DMA blocks refilled from a staging queue. Keep the 6
+  # this template ran with on v2026.10.2.
+  dma_desc_num: 6
   correct_dc_offset: true
   processor_id: aec_processor
   codec:
@@ -278,7 +302,7 @@ media_player:
       - if:
           condition:
             and:
-              - microphone.is_capturing:
+              - microphone.is_capturing: box_mic
               - lambda: return id(wake_word_engine_location).current_option() == "In Home Assistant";
           then:
             - script.execute: stop_wake_word
@@ -467,8 +491,12 @@ script:
     max_runs: 2
     then:
       - lambda: |-
+          // The audio stack opens the codec (and writes its volume) on its own
+          // task. Until it runs, reg 0x32 may still hold the power-on value or
+          // change under us, so skip; the 5 s interval re-applies once it runs.
+          if (!id(audio_stack).is_running()) return;
           float db = id(speaker_gain).state;
-          if (isnan(db)) db = 6.0f;
+          if (std::isnan(db)) db = 6.0f;
           db = std::max(0.0f, std::min(12.0f, db));
           const int delta = (int) lroundf(db * 2.0f);
           uint8_t reg = 0;
@@ -786,11 +814,11 @@ switch:
     restore_mode: RESTORE_DEFAULT_OFF
     entity_category: config
     on_turn_off:
-      - microphone.unmute:
+      - microphone.unmute: box_mic
       - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
       - script.execute: draw_display
     on_turn_on:
-      - microphone.mute:
+      - microphone.mute: box_mic
       - lambda: id(voice_assistant_phase) = ${voice_assist_muted_phase_id};
       - script.execute: draw_display
   - platform: template
